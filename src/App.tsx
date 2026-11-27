@@ -15,7 +15,7 @@ export default function App() {
   return (
     <SettingsProvider>
       <DocumentProvider>
-        <BrowserRouter>
+        <BrowserRouter basename={import.meta.env.BASE_URL}>
           <div className="min-h-screen bg-navy-900 text-white overflow-x-hidden">
             <Routes>
               <Route path="/" element={<HomePage />} />
