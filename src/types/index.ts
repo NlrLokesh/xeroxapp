@@ -1,0 +1,273 @@
+// Core types for Xerox Editor
+
+export interface DocumentPage {
+  id: string;
+  file: File;
+  type: 'image' | 'pdf';
+  pageIndex?: number; // for PDF pages
+  pdfPageCount?: number;
+  dataUrl: string;
+  originalDataUrl: string;
+  enhancements: ImageEnhancements;
+  cropData?: CropData;
+  rotation: number;
+}
+
+export interface ImageEnhancements {
+  brightness: number;      // -100 to 100, default 0
+  contrast: number;        // -100 to 100, default 0
+  sharpness: number;       // 0 to 100, default 0
+  exposure: number;        // -100 to 100, default 0
+  grayscale: boolean;
+  blackAndWhite: boolean;
+  noiseReduction: number;  // 0 to 100
+  shadowRemoval: number;   // 0 to 100
+  backgroundCleaning: number; // 0 to 100
+  fadedRecovery: 'none' | 'light' | 'balanced' | 'strong';
+}
+
+export const DEFAULT_ENHANCEMENTS: ImageEnhancements = {
+  brightness: 0,
+  contrast: 0,
+  sharpness: 0,
+  exposure: 0,
+  grayscale: false,
+  blackAndWhite: false,
+  noiseReduction: 0,
+  shadowRemoval: 0,
+  backgroundCleaning: 0,
+  fadedRecovery: 'none',
+};
+
+export interface CropData {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type PaperSize = 'A4' | 'A3' | 'A5' | 'Legal' | 'Letter' | 'Custom';
+export type Orientation = 'portrait' | 'landscape';
+export type ColorMode = 'color' | 'grayscale' | 'blackAndWhite';
+export type PrintSides = 'single' | 'double';
+export type DuplexBinding = 'longEdge' | 'shortEdge';
+export type ScalingMode = 'actual' | 'fit' | 'custom';
+export type PagesPerSheet = 1 | 2 | 4;
+
+export interface PrintSettings {
+  paperSize: PaperSize;
+  customWidth?: number;
+  customHeight?: number;
+  orientation: Orientation;
+  copies: number;
+  printSides: PrintSides;
+  duplexBinding: DuplexBinding;
+  pageRange: 'all' | 'custom';
+  customPageRange: string;
+  scaling: ScalingMode;
+  customScalePercent: number;
+  colorMode: ColorMode;
+  pagesPerSheet: PagesPerSheet;
+  margins: 'none' | 'minimal' | 'normal' | 'wide';
+  collate: boolean;
+}
+
+export const DEFAULT_PRINT_SETTINGS: PrintSettings = {
+  paperSize: 'A4',
+  orientation: 'portrait',
+  copies: 1,
+  printSides: 'single',
+  duplexBinding: 'longEdge',
+  pageRange: 'all',
+  customPageRange: '',
+  scaling: 'fit',
+  customScalePercent: 100,
+  colorMode: 'grayscale',
+  pagesPerSheet: 1,
+  margins: 'normal',
+  collate: true,
+};
+
+export interface PrinterInfo {
+  id: string;
+  name: string;
+  manufacturer: string;
+  model: string;
+  connectionType: 'usb' | 'wifi' | 'bluetooth';
+  status: 'connected' | 'disconnected' | 'error' | 'unknown';
+  capabilities: PrinterCapabilities;
+}
+
+export interface PrinterCapabilities {
+  supportsColor: boolean;
+  supportsDuplex: boolean;
+  supportedPaperSizes: PaperSize[];
+  maxCopies: number;
+  supportedPagesPerSheet: PagesPerSheet[];
+}
+
+// ============================================================
+// App Settings Types
+// ============================================================
+
+export interface HomeScreenSettings {
+  showDocumentPreview: boolean;
+  showRecentDocuments: boolean;
+  showUploadButton: boolean;
+  showCropEnhanceButton: boolean;
+  showPrintSettings: boolean;
+  showPrinterConnection: boolean;
+  showQuickPrintButton: boolean;
+}
+
+export interface UploadSettings {
+  enableCameraCapture: boolean;
+  enableMultipleImageUpload: boolean;
+  enablePdfUpload: boolean;
+  enableFileManager: boolean;
+  enableDocumentMerging: boolean;
+}
+
+export interface EditingSettings {
+  manualCrop: boolean;
+  autoCrop: boolean;
+  rotation: boolean;
+  resize: boolean;
+  scaling: boolean;
+  blackAndWhite: boolean;
+  grayscale: boolean;
+  brightness: boolean;
+  contrast: boolean;
+  sharpness: boolean;
+  exposure: boolean;
+  fadedPhotoRecovery: boolean;
+  shadowRemoval: boolean;
+  backgroundCleaning: boolean;
+  noiseReduction: boolean;
+  autoEnhancement: boolean;
+  beforeAfterComparison: boolean;
+}
+
+export interface PrintSettingsVisibility {
+  paperSize: boolean;
+  orientation: boolean;
+  copies: boolean;
+  printSides: boolean;
+  duplexBinding: boolean;
+  pageRange: boolean;
+  scaling: boolean;
+  colorMode: boolean;
+  pagesPerSheet: boolean;
+  margins: boolean;
+  collation: boolean;
+}
+
+export interface PrinterSettingsVisibility {
+  usbConnection: boolean;
+  compatibilityDetection: boolean;
+  printerSelection: boolean;
+  testPrint: boolean;
+  connectionStatus: boolean;
+}
+
+export interface AppearanceSettings {
+  theme: 'dark' | 'light' | 'system';
+  density: 'compact' | 'comfortable';
+  showLabels: boolean;
+  previewSize: 'small' | 'medium' | 'large';
+}
+
+export interface DefaultSettings {
+  paperSize: PaperSize;
+  orientation: Orientation;
+  copies: number;
+  colorMode: ColorMode;
+  scalingMode: ScalingMode;
+  printSides: PrintSides;
+  defaultEnhancementPreset: 'none' | 'light' | 'balanced' | 'strong';
+}
+
+export interface AppSettings {
+  homeScreen: HomeScreenSettings;
+  upload: UploadSettings;
+  editing: EditingSettings;
+  printSettingsVisibility: PrintSettingsVisibility;
+  printerSettingsVisibility: PrinterSettingsVisibility;
+  appearance: AppearanceSettings;
+  defaults: DefaultSettings;
+}
+
+export const DEFAULT_APP_SETTINGS: AppSettings = {
+  homeScreen: {
+    showDocumentPreview: true,
+    showRecentDocuments: true,
+    showUploadButton: true,
+    showCropEnhanceButton: true,
+    showPrintSettings: true,
+    showPrinterConnection: true,
+    showQuickPrintButton: true,
+  },
+  upload: {
+    enableCameraCapture: true,
+    enableMultipleImageUpload: true,
+    enablePdfUpload: true,
+    enableFileManager: true,
+    enableDocumentMerging: true,
+  },
+  editing: {
+    manualCrop: true,
+    autoCrop: true,
+    rotation: true,
+    resize: true,
+    scaling: true,
+    blackAndWhite: true,
+    grayscale: true,
+    brightness: true,
+    contrast: true,
+    sharpness: true,
+    exposure: true,
+    fadedPhotoRecovery: true,
+    shadowRemoval: true,
+    backgroundCleaning: true,
+    noiseReduction: true,
+    autoEnhancement: true,
+    beforeAfterComparison: true,
+  },
+  printSettingsVisibility: {
+    paperSize: true,
+    orientation: true,
+    copies: true,
+    printSides: true,
+    duplexBinding: true,
+    pageRange: true,
+    scaling: true,
+    colorMode: true,
+    pagesPerSheet: true,
+    margins: true,
+    collation: true,
+  },
+  printerSettingsVisibility: {
+    usbConnection: true,
+    compatibilityDetection: true,
+    printerSelection: true,
+    testPrint: true,
+    connectionStatus: true,
+  },
+  appearance: {
+    theme: 'dark',
+    density: 'comfortable',
+    showLabels: true,
+    previewSize: 'large',
+  },
+  defaults: {
+    paperSize: 'A4',
+    orientation: 'portrait',
+    copies: 1,
+    colorMode: 'grayscale',
+    scalingMode: 'fit',
+    printSides: 'single',
+    defaultEnhancementPreset: 'none',
+  },
+};
+
+export type AppPage = 'home' | 'upload' | 'enhance' | 'print-settings' | 'printer' | 'print-preview' | 'settings';

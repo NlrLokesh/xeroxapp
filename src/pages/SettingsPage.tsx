@@ -1,0 +1,384 @@
+import React, { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { ChevronDown, ChevronUp, RotateCcw, Check, AlertTriangle } from 'lucide-react';
+import { useSettings } from '../contexts/SettingsContext';
+import { AppSettings, DEFAULT_APP_SETTINGS } from '../types';
+import { cn } from '../utils/helpers';
+import PageHeader from '../components/layout/PageHeader';
+
+export default function SettingsPage() {
+  const navigate = useNavigate();
+  const { settings, updateNestedSettings, resetSettings, resetCategory, enableAll, disableAll } = useSettings();
+  const [expandedCategories, setExpandedCategories] = useState<Set<string>>(new Set(['appearance']));
+  const [showResetConfirm, setShowResetConfirm] = useState(false);
+  const [storageInfo, setStorageInfo] = useState<string | null>(null);
+
+  const toggleCategory = (key: string) => {
+    setExpandedCategories(prev => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const handleReset = () => {
+    if (showResetConfirm) {
+      resetSettings();
+      setShowResetConfirm(false);
+    } else {
+      setShowResetConfirm(true);
+    }
+  };
+
+  const getStorageInfo = async () => {
+    try {
+      if ('storage' in navigator && 'estimate' in (navigator as unknown as { storage: { estimate: () => Promise<{ usage: number; quota: number }> } }).storage) {
+        const estimate = await (navigator as unknown as { storage: { estimate: () => Promise<{ usage: number; quota: number }> } }).storage.estimate();
+        const usedMB = ((estimate.usage || 0) / 1024 / 1024).toFixed(2);
+        const quotaMB = ((estimate.quota || 0) / 1024 / 1024).toFixed(0);
+        setStorageInfo(`${usedMB} MB used of ${quotaMB} MB`);
+      } else {
+        setStorageInfo('Storage info unavailable');
+      }
+    } catch {
+      setStorageInfo('Storage info unavailable');
+    }
+  };
+
+  const clearStorage = () => {
+    localStorage.clear();
+    location.reload();
+  };
+
+  return (
+    <div className="page-container pb-28 min-h-screen">
+      <PageHeader title="App Settings" subtitle="Customize your experience" showBack />
+
+      <div className="px-4 space-y-3">
+        {/* Category A: Home Screen */}
+        <SettingsCategory
+          title="Home Screen"
+          subtitle="Choose what appears on the home page"
+          categoryKey="homeScreen"
+          expanded={expandedCategories.has('homeScreen')}
+          onToggle={() => toggleCategory('homeScreen')}
+          onEnableAll={() => enableAll('homeScreen')}
+          onDisableAll={() => disableAll('homeScreen')}
+          onReset={() => resetCategory('homeScreen')}
+        >
+          <ToggleRow label="Document Preview" desc="Show large document viewer" value={settings.homeScreen.showDocumentPreview} onChange={v => updateNestedSettings('homeScreen', { showDocumentPreview: v })} />
+          <ToggleRow label="Recent Documents" desc="Show recently opened files" value={settings.homeScreen.showRecentDocuments} onChange={v => updateNestedSettings('homeScreen', { showRecentDocuments: v })} />
+          <ToggleRow label="Upload Button" desc="Quick upload on home screen" value={settings.homeScreen.showUploadButton} onChange={v => updateNestedSettings('homeScreen', { showUploadButton: v })} />
+          <ToggleRow label="Crop & Enhance" desc="Editing workflow button" value={settings.homeScreen.showCropEnhanceButton} onChange={v => updateNestedSettings('homeScreen', { showCropEnhanceButton: v })} />
+          <ToggleRow label="Print Settings" desc="Paper & copies button" value={settings.homeScreen.showPrintSettings} onChange={v => updateNestedSettings('homeScreen', { showPrintSettings: v })} />
+          <ToggleRow label="Printer Connection" desc="Connect printer button" value={settings.homeScreen.showPrinterConnection} onChange={v => updateNestedSettings('homeScreen', { showPrinterConnection: v })} />
+          <ToggleRow label="Quick Print Button" desc="Large print button at bottom" value={settings.homeScreen.showQuickPrintButton} onChange={v => updateNestedSettings('homeScreen', { showQuickPrintButton: v })} />
+        </SettingsCategory>
+
+        {/* Category B: Upload */}
+        <SettingsCategory
+          title="Upload Features"
+          subtitle="Control available upload methods"
+          categoryKey="upload"
+          expanded={expandedCategories.has('upload')}
+          onToggle={() => toggleCategory('upload')}
+          onEnableAll={() => enableAll('upload')}
+          onDisableAll={() => disableAll('upload')}
+          onReset={() => resetCategory('upload')}
+        >
+          <ToggleRow label="Camera Capture" desc="Take photo with device camera" value={settings.upload.enableCameraCapture} onChange={v => updateNestedSettings('upload', { enableCameraCapture: v })} />
+          <ToggleRow label="Multiple Image Upload" desc="Select multiple images at once" value={settings.upload.enableMultipleImageUpload} onChange={v => updateNestedSettings('upload', { enableMultipleImageUpload: v })} />
+          <ToggleRow label="PDF Upload" desc="Upload PDF documents" value={settings.upload.enablePdfUpload} onChange={v => updateNestedSettings('upload', { enablePdfUpload: v })} />
+          <ToggleRow label="File Manager" desc="Browse device files" value={settings.upload.enableFileManager} onChange={v => updateNestedSettings('upload', { enableFileManager: v })} />
+          <ToggleRow label="Document Merging" desc="Combine images and PDFs" value={settings.upload.enableDocumentMerging} onChange={v => updateNestedSettings('upload', { enableDocumentMerging: v })} />
+        </SettingsCategory>
+
+        {/* Category C: Editing */}
+        <SettingsCategory
+          title="Editing Features"
+          subtitle="Control image enhancement tools"
+          categoryKey="editing"
+          expanded={expandedCategories.has('editing')}
+          onToggle={() => toggleCategory('editing')}
+          onEnableAll={() => enableAll('editing')}
+          onDisableAll={() => disableAll('editing')}
+          onReset={() => resetCategory('editing')}
+        >
+          <ToggleRow label="Manual Crop" desc="Drag corner crop handles" value={settings.editing.manualCrop} onChange={v => updateNestedSettings('editing', { manualCrop: v })} />
+          <ToggleRow label="Auto Crop" desc="Automatic document detection" value={settings.editing.autoCrop} onChange={v => updateNestedSettings('editing', { autoCrop: v })} />
+          <ToggleRow label="Rotation" desc="Rotate document left/right" value={settings.editing.rotation} onChange={v => updateNestedSettings('editing', { rotation: v })} />
+          <ToggleRow label="Resize" desc="Change document dimensions" value={settings.editing.resize} onChange={v => updateNestedSettings('editing', { resize: v })} />
+          <ToggleRow label="Brightness" desc="Adjust image brightness" value={settings.editing.brightness} onChange={v => updateNestedSettings('editing', { brightness: v })} />
+          <ToggleRow label="Contrast" desc="Adjust image contrast" value={settings.editing.contrast} onChange={v => updateNestedSettings('editing', { contrast: v })} />
+          <ToggleRow label="Sharpness" desc="Sharpen text and edges" value={settings.editing.sharpness} onChange={v => updateNestedSettings('editing', { sharpness: v })} />
+          <ToggleRow label="Exposure" desc="Fix over/under exposure" value={settings.editing.exposure} onChange={v => updateNestedSettings('editing', { exposure: v })} />
+          <ToggleRow label="Grayscale" desc="Convert to grayscale" value={settings.editing.grayscale} onChange={v => updateNestedSettings('editing', { grayscale: v })} />
+          <ToggleRow label="Black & White" desc="High-contrast B&W mode" value={settings.editing.blackAndWhite} onChange={v => updateNestedSettings('editing', { blackAndWhite: v })} />
+          <ToggleRow label="Noise Reduction" desc="Remove grain and noise" value={settings.editing.noiseReduction} onChange={v => updateNestedSettings('editing', { noiseReduction: v })} />
+          <ToggleRow label="Shadow Removal" desc="Lighten dark shadows" value={settings.editing.shadowRemoval} onChange={v => updateNestedSettings('editing', { shadowRemoval: v })} />
+          <ToggleRow label="Background Cleaning" desc="Whiten paper background" value={settings.editing.backgroundCleaning} onChange={v => updateNestedSettings('editing', { backgroundCleaning: v })} />
+          <ToggleRow label="Faded Photo Recovery" desc="Restore faded text and images" value={settings.editing.fadedPhotoRecovery} onChange={v => updateNestedSettings('editing', { fadedPhotoRecovery: v })} />
+          <ToggleRow label="Auto Enhancement" desc="One-tap auto improve" value={settings.editing.autoEnhancement} onChange={v => updateNestedSettings('editing', { autoEnhancement: v })} />
+          <ToggleRow label="Before/After Comparison" desc="Side-by-side view" value={settings.editing.beforeAfterComparison} onChange={v => updateNestedSettings('editing', { beforeAfterComparison: v })} />
+        </SettingsCategory>
+
+        {/* Category D: Print Settings */}
+        <SettingsCategory
+          title="Print Settings"
+          subtitle="Choose visible print options"
+          categoryKey="printSettingsVisibility"
+          expanded={expandedCategories.has('printSettingsVisibility')}
+          onToggle={() => toggleCategory('printSettingsVisibility')}
+          onEnableAll={() => enableAll('printSettingsVisibility')}
+          onDisableAll={() => disableAll('printSettingsVisibility')}
+          onReset={() => resetCategory('printSettingsVisibility')}
+        >
+          <ToggleRow label="Paper Size" desc="A4, A3, Letter, etc." value={settings.printSettingsVisibility.paperSize} onChange={v => updateNestedSettings('printSettingsVisibility', { paperSize: v })} />
+          <ToggleRow label="Orientation" desc="Portrait / Landscape" value={settings.printSettingsVisibility.orientation} onChange={v => updateNestedSettings('printSettingsVisibility', { orientation: v })} />
+          <ToggleRow label="Copies" desc="Number of copies" value={settings.printSettingsVisibility.copies} onChange={v => updateNestedSettings('printSettingsVisibility', { copies: v })} />
+          <ToggleRow label="Print Sides" desc="Single / Double-sided" value={settings.printSettingsVisibility.printSides} onChange={v => updateNestedSettings('printSettingsVisibility', { printSides: v })} />
+          <ToggleRow label="Duplex Binding" desc="Long/Short edge binding" value={settings.printSettingsVisibility.duplexBinding} onChange={v => updateNestedSettings('printSettingsVisibility', { duplexBinding: v })} />
+          <ToggleRow label="Page Range" desc="All pages or custom range" value={settings.printSettingsVisibility.pageRange} onChange={v => updateNestedSettings('printSettingsVisibility', { pageRange: v })} />
+          <ToggleRow label="Scaling" desc="Fit / Actual / Custom %" value={settings.printSettingsVisibility.scaling} onChange={v => updateNestedSettings('printSettingsVisibility', { scaling: v })} />
+          <ToggleRow label="Color Mode" desc="Color / Grayscale / B&W" value={settings.printSettingsVisibility.colorMode} onChange={v => updateNestedSettings('printSettingsVisibility', { colorMode: v })} />
+          <ToggleRow label="Pages per Sheet" desc="1, 2, or 4 pages" value={settings.printSettingsVisibility.pagesPerSheet} onChange={v => updateNestedSettings('printSettingsVisibility', { pagesPerSheet: v })} />
+          <ToggleRow label="Margins" desc="None / Minimal / Normal / Wide" value={settings.printSettingsVisibility.margins} onChange={v => updateNestedSettings('printSettingsVisibility', { margins: v })} />
+          <ToggleRow label="Collation" desc="Collate copies" value={settings.printSettingsVisibility.collation} onChange={v => updateNestedSettings('printSettingsVisibility', { collation: v })} />
+        </SettingsCategory>
+
+        {/* Category E: Printer Settings */}
+        <SettingsCategory
+          title="Printer Settings"
+          subtitle="USB and connection options"
+          categoryKey="printerSettingsVisibility"
+          expanded={expandedCategories.has('printerSettingsVisibility')}
+          onToggle={() => toggleCategory('printerSettingsVisibility')}
+          onEnableAll={() => enableAll('printerSettingsVisibility')}
+          onDisableAll={() => disableAll('printerSettingsVisibility')}
+          onReset={() => resetCategory('printerSettingsVisibility')}
+        >
+          <ToggleRow label="USB Connection" desc="Show USB connection controls" value={settings.printerSettingsVisibility.usbConnection} onChange={v => updateNestedSettings('printerSettingsVisibility', { usbConnection: v })} />
+          <ToggleRow label="Compatibility Detection" desc="Scan and detect printers" value={settings.printerSettingsVisibility.compatibilityDetection} onChange={v => updateNestedSettings('printerSettingsVisibility', { compatibilityDetection: v })} />
+          <ToggleRow label="Printer Selection" desc="Choose from found printers" value={settings.printerSettingsVisibility.printerSelection} onChange={v => updateNestedSettings('printerSettingsVisibility', { printerSelection: v })} />
+          <ToggleRow label="Test Print" desc="Print a test page" value={settings.printerSettingsVisibility.testPrint} onChange={v => updateNestedSettings('printerSettingsVisibility', { testPrint: v })} />
+          <ToggleRow label="Connection Status" desc="Show printer status indicator" value={settings.printerSettingsVisibility.connectionStatus} onChange={v => updateNestedSettings('printerSettingsVisibility', { connectionStatus: v })} />
+        </SettingsCategory>
+
+        {/* Category F: Appearance */}
+        <SettingsCategory
+          title="Appearance"
+          subtitle="Theme and display preferences"
+          categoryKey="appearance"
+          expanded={expandedCategories.has('appearance')}
+          onToggle={() => toggleCategory('appearance')}
+        >
+          <div className="space-y-3 py-1">
+            <div>
+              <p className="text-sm font-medium text-white mb-2">Theme</p>
+              <div className="grid grid-cols-3 gap-2">
+                {(['dark', 'light', 'system'] as const).map(t => (
+                  <button
+                    key={t}
+                    onClick={() => updateNestedSettings('appearance', { theme: t })}
+                    className={cn(
+                      'py-2.5 px-3 rounded-xl text-xs font-semibold border capitalize transition-all',
+                      settings.appearance.theme === t
+                        ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-400'
+                        : 'bg-white/3 border-white/8 text-slate-400'
+                    )}
+                  >
+                    {t}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <p className="text-sm font-medium text-white mb-2">Density</p>
+              <div className="grid grid-cols-2 gap-2">
+                {(['comfortable', 'compact'] as const).map(d => (
+                  <button
+                    key={d}
+                    onClick={() => updateNestedSettings('appearance', { density: d })}
+                    className={cn(
+                      'py-2.5 px-3 rounded-xl text-xs font-semibold border capitalize transition-all',
+                      settings.appearance.density === d
+                        ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-400'
+                        : 'bg-white/3 border-white/8 text-slate-400'
+                    )}
+                  >
+                    {d}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <ToggleRow label="Show Navigation Labels" desc="Show labels below icons" value={settings.appearance.showLabels} onChange={v => updateNestedSettings('appearance', { showLabels: v })} />
+          </div>
+        </SettingsCategory>
+
+        {/* Category G: Defaults */}
+        <SettingsCategory
+          title="Default Settings"
+          subtitle="Pre-fill values for new documents"
+          categoryKey="defaults"
+          expanded={expandedCategories.has('defaults')}
+          onToggle={() => toggleCategory('defaults')}
+          onReset={() => resetCategory('defaults')}
+        >
+          <div className="space-y-3 py-1">
+            <SelectRow label="Paper Size" value={settings.defaults.paperSize} options={['A4','A3','A5','Legal','Letter']} onChange={v => updateNestedSettings('defaults', { paperSize: v as 'A4' })} />
+            <SelectRow label="Orientation" value={settings.defaults.orientation} options={['portrait','landscape']} onChange={v => updateNestedSettings('defaults', { orientation: v as 'portrait' })} />
+            <SelectRow label="Color Mode" value={settings.defaults.colorMode} options={['color','grayscale','blackAndWhite']} onChange={v => updateNestedSettings('defaults', { colorMode: v as 'color' })} />
+            <SelectRow label="Print Sides" value={settings.defaults.printSides} options={['single','double']} onChange={v => updateNestedSettings('defaults', { printSides: v as 'single' })} />
+          </div>
+        </SettingsCategory>
+
+        {/* Category H: Data & Storage */}
+        <SettingsCategory
+          title="Data & Storage"
+          subtitle="Manage local data and storage"
+          categoryKey="storage"
+          expanded={expandedCategories.has('storage')}
+          onToggle={() => toggleCategory('storage')}
+        >
+          <div className="space-y-2 py-1">
+            <button
+              onClick={getStorageInfo}
+              className="btn-secondary w-full py-3 text-sm"
+            >
+              Check Storage Usage
+            </button>
+            {storageInfo && (
+              <p className="text-xs text-cyan-400 text-center">{storageInfo}</p>
+            )}
+            <button onClick={clearStorage} className="btn-secondary w-full py-3 text-sm text-red-400 hover:border-red-500/30">
+              Clear All Local Data
+            </button>
+          </div>
+        </SettingsCategory>
+
+        {/* Reset All */}
+        <div className="glass-card p-4 space-y-3">
+          <p className="text-sm font-semibold text-white">Reset Application</p>
+          {showResetConfirm ? (
+            <div className="space-y-2">
+              <div className="flex items-start gap-2 bg-orange-500/10 border border-orange-500/20 rounded-xl p-3">
+                <AlertTriangle size={16} className="text-orange-400 flex-shrink-0 mt-0.5" />
+                <p className="text-xs text-orange-300">This will reset ALL settings to their defaults. Are you sure?</p>
+              </div>
+              <div className="flex gap-2">
+                <button onClick={handleReset} className="flex-1 py-3 rounded-xl bg-red-500/15 border border-red-500/30 text-red-400 text-sm font-semibold">
+                  Yes, Reset All
+                </button>
+                <button onClick={() => setShowResetConfirm(false)} className="flex-1 py-3 rounded-xl bg-white/5 border border-white/10 text-slate-400 text-sm">
+                  Cancel
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              onClick={handleReset}
+              className="btn-secondary w-full py-3 text-sm flex items-center justify-center gap-2"
+            >
+              <RotateCcw size={16} />
+              Restore All Defaults
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ================
+// Sub-components
+// ================
+
+function SettingsCategory({ title, subtitle, categoryKey, expanded, onToggle, onEnableAll, onDisableAll, onReset, children }: {
+  title: string; subtitle: string; categoryKey: string;
+  expanded: boolean; onToggle: () => void;
+  onEnableAll?: () => void; onDisableAll?: () => void; onReset?: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="glass-card overflow-hidden">
+      <button onClick={onToggle} className="w-full px-4 py-4 flex items-center justify-between text-left">
+        <div>
+          <p className="text-sm font-bold text-white">{title}</p>
+          <p className="text-xs text-slate-500">{subtitle}</p>
+        </div>
+        {expanded ? <ChevronUp size={18} className="text-slate-500 flex-shrink-0" /> : <ChevronDown size={18} className="text-slate-500 flex-shrink-0" />}
+      </button>
+
+      {expanded && (
+        <div className="border-t border-white/5">
+          {/* Category actions */}
+          {(onEnableAll || onDisableAll || onReset) && (
+            <div className="flex gap-2 px-4 py-2 border-b border-white/5">
+              {onEnableAll && (
+                <button onClick={onEnableAll} className="text-xs text-green-400 hover:text-green-300 flex items-center gap-1">
+                  <Check size={12} /> Enable all
+                </button>
+              )}
+              {onDisableAll && (
+                <button onClick={onDisableAll} className="text-xs text-red-400 hover:text-red-300 ml-2">
+                  Disable all
+                </button>
+              )}
+              {onReset && (
+                <button onClick={onReset} className="text-xs text-slate-500 hover:text-slate-300 ml-auto flex items-center gap-1">
+                  <RotateCcw size={10} /> Reset
+                </button>
+              )}
+            </div>
+          )}
+          <div className="px-4 py-2 divide-y divide-white/5">
+            {children}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ToggleRow({ label, desc, value, onChange }: {
+  label: string; desc: string; value: boolean; onChange: (v: boolean) => void;
+}) {
+  return (
+    <div className="flex items-center justify-between py-3">
+      <div className="flex-1 min-w-0 mr-4">
+        <p className="text-sm font-medium text-white">{label}</p>
+        <p className="text-xs text-slate-500">{desc}</p>
+      </div>
+      <button
+        onClick={() => onChange(!value)}
+        className={cn('toggle-switch flex-shrink-0', value ? 'bg-cyan-500' : 'bg-white/15')}
+        role="switch"
+        aria-checked={value}
+      >
+        <span className={cn('toggle-thumb', value ? 'translate-x-5' : 'translate-x-1')} />
+      </button>
+    </div>
+  );
+}
+
+function SelectRow({ label, value, options, onChange }: {
+  label: string; value: string; options: string[]; onChange: (v: string) => void;
+}) {
+  return (
+    <div className="flex items-center justify-between py-2">
+      <p className="text-sm font-medium text-white">{label}</p>
+      <select
+        value={value}
+        onChange={e => onChange(e.target.value)}
+        className="bg-white/5 border border-white/10 text-white text-sm rounded-lg px-3 py-1.5 focus:outline-none focus:border-cyan-500/50"
+      >
+        {options.map(opt => (
+          <option key={opt} value={opt} className="bg-navy-800">
+            {opt.charAt(0).toUpperCase() + opt.slice(1)}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
