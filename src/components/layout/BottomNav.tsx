@@ -4,27 +4,28 @@ import { Home, Upload, Sliders, Printer, Settings } from 'lucide-react';
 import { useSettings } from '../../contexts/SettingsContext';
 import { cn } from '../../utils/helpers';
 
-const navItems = [
-  { path: '/', icon: Home, label: 'Home' },
-  { path: '/upload', icon: Upload, label: 'Upload' },
-  { path: '/enhance', icon: Sliders, label: 'Enhance' },
-  { path: '/printer', icon: Printer, label: 'Printer' },
-  { path: '/settings', icon: Settings, label: 'Settings' },
-];
-
 export default function BottomNav() {
   const navigate = useNavigate();
   const location = useLocation();
   const { settings } = useSettings();
   const { showLabels } = settings.appearance;
+  const { homeScreen } = settings;
 
   // Hide on print preview page (fullscreen)
   if (location.pathname === '/print-preview') return null;
 
+  const navItems = [
+    { path: '/', icon: Home, label: 'Home', show: true },
+    { path: '/upload', icon: Upload, label: 'Upload', show: true },
+    { path: '/enhance', icon: Sliders, label: 'Enhance', show: homeScreen.showCropEnhanceButton },
+    { path: '/printer', icon: Printer, label: 'Printer', show: homeScreen.showPrinterConnection },
+    { path: '/settings', icon: Settings, label: 'Settings', show: true },
+  ].filter(item => item.show);
+
   return (
-    <nav className="fixed bottom-0 left-0 right-0 z-50 safe-bottom">
-      <div className="bg-navy-800/90 backdrop-blur-md border-t border-white/5 px-2 py-1">
-        <div className="flex items-center justify-around max-w-lg mx-auto">
+    <nav className="no-print fixed bottom-0 left-0 right-0 z-50 safe-bottom">
+      <div className="bottom-nav-bar bg-navy-800/90 backdrop-blur-md border-t border-white/5 px-2 py-1">
+        <div className="flex items-center justify-around max-w-2xl mx-auto">
           {navItems.map(({ path, icon: Icon, label }) => {
             const isActive = location.pathname === path;
             return (

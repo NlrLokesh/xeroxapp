@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- USB Printer Class (0x07) -->
+    <usb-device class="7" />
+    <!-- Xerox Corporation Vendor ID (0x0924 = 2340) -->
+    <usb-device vendor-id="2340" />
+</resources>

@@ -1,17 +1,11 @@
 // Core types for Xerox Editor
 
-export interface DocumentPage {
-  id: string;
-  file: File;
-  type: 'image' | 'pdf';
-  pageIndex?: number; // for PDF pages
-  pdfPageCount?: number;
-  dataUrl: string;
-  originalDataUrl: string;
-  enhancements: ImageEnhancements;
-  cropData?: CropData;
-  rotation: number;
+export interface Point {
+  x: number; // normalized 0..1
+  y: number; // normalized 0..1
 }
+
+export type CropCorners = [Point, Point, Point, Point]; // TL, TR, BR, BL
 
 export interface ImageEnhancements {
   brightness: number;      // -100 to 100, default 0
@@ -24,6 +18,10 @@ export interface ImageEnhancements {
   shadowRemoval: number;   // 0 to 100
   backgroundCleaning: number; // 0 to 100
   fadedRecovery: 'none' | 'light' | 'balanced' | 'strong';
+  scalePercent: number;    // 25 to 200, default 100
+  resizeWidth?: number;
+  resizeHeight?: number;
+  cropCorners?: CropCorners;
 }
 
 export const DEFAULT_ENHANCEMENTS: ImageEnhancements = {
@@ -37,13 +35,34 @@ export const DEFAULT_ENHANCEMENTS: ImageEnhancements = {
   shadowRemoval: 0,
   backgroundCleaning: 0,
   fadedRecovery: 'none',
+  scalePercent: 100,
 };
 
-export interface CropData {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
+export interface DocumentPage {
+  id: string;
+  fileName: string;
+  fileSize: number;
+  file?: File;
+  type: 'image' | 'pdf';
+  pageIndex?: number; // 0-based page inside original PDF
+  pdfPageCount?: number;
+  dataUrl: string;          // Rendered / enhanced raster image dataUrl
+  originalDataUrl: string;  // Original unenhanced raster image dataUrl (always preserved)
+  originalPdfDataUrl?: string; // Original PDF dataUrl if source was PDF
+  enhancements: ImageEnhancements;
+  rotation: number;
+  width?: number;
+  height?: number;
+}
+
+export interface RecentDocument {
+  id: string;
+  name: string;
+  pageCount: number;
+  sizeBytes: number;
+  thumbnailDataUrl: string;
+  updatedAt: number;
+  pages: Omit<DocumentPage, 'file'>[];
 }
 
 export type PaperSize = 'A4' | 'A3' | 'A5' | 'Legal' | 'Letter' | 'Custom';
@@ -56,8 +75,8 @@ export type PagesPerSheet = 1 | 2 | 4;
 
 export interface PrintSettings {
   paperSize: PaperSize;
-  customWidth?: number;
-  customHeight?: number;
+  customWidth: number;  // mm
+  customHeight: number; // mm
   orientation: Orientation;
   copies: number;
   printSides: PrintSides;
@@ -74,6 +93,8 @@ export interface PrintSettings {
 
 export const DEFAULT_PRINT_SETTINGS: PrintSettings = {
   paperSize: 'A4',
+  customWidth: 210,
+  customHeight: 297,
   orientation: 'portrait',
   copies: 1,
   printSides: 'single',
@@ -88,22 +109,46 @@ export const DEFAULT_PRINT_SETTINGS: PrintSettings = {
   collate: true,
 };
 
+export interface PrinterCapabilities {
+  supportsColor: boolean | null;  // null = unknown / unverified
+  supportsDuplex: boolean | null; // null = unknown / unverified
+  supportedPaperSizes: PaperSize[];
+  maxCopies: number;
+  supportedPagesPerSheet: PagesPerSheet[];
+  supportedLanguages: string[];   // e.g., ['PCL6', 'PostScript', 'PDF', 'PWG'] or ['Unknown']
+}
+
 export interface PrinterInfo {
   id: string;
   name: string;
   manufacturer: string;
   model: string;
-  connectionType: 'usb' | 'wifi' | 'bluetooth';
-  status: 'connected' | 'disconnected' | 'error' | 'unknown';
+  vendorId?: number;
+  productId?: number;
+  serialNumber?: string;
+  connectionType: 'webusb' | 'android-usb' | 'system-print';
+  status: 'detected' | 'permission-required' | 'ready' | 'unsupported' | 'error';
+  directUsbPrintSupported: boolean;
+  compatibilityWarning?: string;
+  ieee1284Id?: string;
   capabilities: PrinterCapabilities;
 }
 
-export interface PrinterCapabilities {
-  supportsColor: boolean;
-  supportsDuplex: boolean;
-  supportedPaperSizes: PaperSize[];
-  maxCopies: number;
-  supportedPagesPerSheet: PagesPerSheet[];
+export interface XeroxAndroidBridge {
+  isAvailable(): boolean;
+  getConnectedUsbPrinters(): string; // JSON array of PrinterInfo
+  requestUsbPermission(deviceId: string): boolean;
+  probePrinterProtocol(deviceId: string): string; // JSON result
+  printPdfBase64(deviceId: string, base64Pdf: string, jobOptionsJson: string): string; // JSON status
+  printViaAndroidPrintFramework(base64Pdf: string, jobName: string): string; // JSON status
+  testConnection(deviceId: string): string; // JSON status
+  cancelActiveJob(): boolean;
+}
+
+declare global {
+  interface Window {
+    XeroxAndroidBridge?: XeroxAndroidBridge;
+  }
 }
 
 // ============================================================

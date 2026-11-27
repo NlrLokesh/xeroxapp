@@ -24,26 +24,26 @@ export default function PageHeader({
 
   return (
     <header className={cn(
-      'flex items-center justify-between px-4 pt-safe-top py-4 safe-top',
+      'flex items-center justify-between px-4 py-4 safe-top max-w-4xl mx-auto w-full',
       className
     )}>
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-3 min-w-0">
         {showBack && (
           <button
             onClick={() => navigate(-1)}
-            className="btn-icon mr-1"
+            className="btn-icon mr-1 flex-shrink-0"
             aria-label="Go back"
           >
             <ArrowLeft size={20} />
           </button>
         )}
-        <div>
-          <h1 className="text-lg font-bold text-white leading-tight">{title}</h1>
-          {subtitle && <p className="text-xs text-slate-400">{subtitle}</p>}
+        <div className="min-w-0">
+          <h1 className="text-lg font-bold text-white leading-tight truncate">{title}</h1>
+          {subtitle && <p className="text-xs text-slate-400 truncate">{subtitle}</p>}
         </div>
       </div>
 
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 flex-shrink-0">
         {actions}
         {showSettings && (
           <button

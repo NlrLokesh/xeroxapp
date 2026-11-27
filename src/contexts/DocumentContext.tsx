@@ -1,71 +1,171 @@
-import React, { createContext, useContext, useState, useCallback, ReactNode } from 'react';
-import { DocumentPage, PrintSettings, PrinterInfo, DEFAULT_PRINT_SETTINGS, DEFAULT_ENHANCEMENTS } from '../types';
+import React, { createContext, useContext, useState, useCallback, useEffect, ReactNode } from 'react';
+import {
+  DocumentPage,
+  PrintSettings,
+  PrinterInfo,
+  RecentDocument,
+  DEFAULT_PRINT_SETTINGS,
+  DEFAULT_ENHANCEMENTS,
+} from '../types';
 import { generateId, fileToDataUrl } from '../utils/helpers';
+import { renderPdfToImages } from '../utils/pdfUtils';
+import { applyEnhancements } from '../utils/imageProcessing';
+import {
+  saveTempPages,
+  loadTempPages,
+  clearTempDocuments,
+  saveRecentDocument,
+  getRecentDocuments,
+  clearRecentHistory,
+} from '../utils/storage';
+import { useSettings } from './SettingsContext';
 
 interface DocumentContextType {
   pages: DocumentPage[];
   currentPageIndex: number;
   printSettings: PrintSettings;
   connectedPrinter: PrinterInfo | null;
+  recentDocuments: RecentDocument[];
   addFiles: (files: File[]) => Promise<void>;
   removePage: (id: string) => void;
   movePage: (fromIndex: number, toIndex: number) => void;
   updatePage: (id: string, updates: Partial<DocumentPage>) => void;
   setCurrentPageIndex: (index: number) => void;
   updatePrintSettings: (updates: Partial<PrintSettings>) => void;
+  resetPrintSettingsToDefaults: () => void;
   setConnectedPrinter: (printer: PrinterInfo | null) => void;
-  clearAll: () => void;
+  clearAll: () => Promise<void>;
+  clearRecent: () => Promise<void>;
+  loadRecentDoc: (doc: RecentDocument) => void;
+  refreshRecent: () => Promise<void>;
 }
 
 const DocumentContext = createContext<DocumentContextType | null>(null);
 
 export function DocumentProvider({ children }: { children: ReactNode }) {
+  const { settings } = useSettings();
   const [pages, setPages] = useState<DocumentPage[]>([]);
   const [currentPageIndex, setCurrentPageIndex] = useState(0);
-  const [printSettings, setPrintSettings] = useState<PrintSettings>(DEFAULT_PRINT_SETTINGS);
+  const [recentDocuments, setRecentDocuments] = useState<RecentDocument[]>([]);
+  const [hydrated, setHydrated] = useState(false);
+
+  const buildDefaultsPrintSettings = useCallback((): PrintSettings => ({
+    ...DEFAULT_PRINT_SETTINGS,
+    paperSize: settings.defaults.paperSize,
+    orientation: settings.defaults.orientation,
+    copies: settings.defaults.copies,
+    colorMode: settings.defaults.colorMode,
+    scaling: settings.defaults.scalingMode,
+    printSides: settings.defaults.printSides,
+  }), [settings.defaults]);
+
+  const [printSettings, setPrintSettings] = useState<PrintSettings>(buildDefaultsPrintSettings);
   const [connectedPrinter, setConnectedPrinter] = useState<PrinterInfo | null>(null);
+
+  // Hydrate temp pages & recent docs from IndexedDB
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const [temp, recent] = await Promise.all([loadTempPages(), getRecentDocuments()]);
+      if (!active) return;
+      if (temp.length > 0) setPages(temp);
+      setRecentDocuments(recent);
+      setHydrated(true);
+    })();
+    return () => { active = false; };
+  }, []);
+
+  // Sync print settings defaults when user changes Category G defaults (if no document yet or explicit reset)
+  useEffect(() => {
+    setPrintSettings(prev => ({
+      ...prev,
+      paperSize: settings.defaults.paperSize,
+      orientation: settings.defaults.orientation,
+      copies: settings.defaults.copies,
+      colorMode: settings.defaults.colorMode,
+      scaling: settings.defaults.scalingMode,
+      printSides: settings.defaults.printSides,
+    }));
+  }, [settings.defaults]);
+
+  // Persist temp pages whenever pages change after initial hydration
+  useEffect(() => {
+    if (!hydrated) return;
+    saveTempPages(pages);
+  }, [pages, hydrated]);
+
+  const refreshRecent = useCallback(async () => {
+    const recent = await getRecentDocuments();
+    setRecentDocuments(recent);
+  }, []);
 
   const addFiles = useCallback(async (files: File[]) => {
     const newPages: DocumentPage[] = [];
+    const preset = settings.defaults.defaultEnhancementPreset;
 
     for (const file of files) {
-      if (file.type === 'application/pdf') {
-        // For PDFs, create a single page entry (PDF.js will render it)
-        const dataUrl = await fileToDataUrl(file);
+      if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+        const originalPdfDataUrl = await fileToDataUrl(file);
+        const renderedPages = await renderPdfToImages(file);
+        for (const rp of renderedPages) {
+          const baseEnh = { ...DEFAULT_ENHANCEMENTS, fadedRecovery: preset };
+          const dataUrl = preset !== 'none'
+            ? await applyEnhancements(rp.dataUrl, baseEnh)
+            : rp.dataUrl;
+          newPages.push({
+            id: generateId(),
+            fileName: renderedPages.length > 1
+              ? `${file.name} (Page ${rp.pageIndex + 1})`
+              : file.name,
+            fileSize: file.size,
+            file,
+            type: 'pdf',
+            pageIndex: rp.pageIndex,
+            pdfPageCount: rp.totalPages,
+            dataUrl,
+            originalDataUrl: rp.dataUrl,
+            originalPdfDataUrl,
+            enhancements: baseEnh,
+            rotation: 0,
+            width: rp.width,
+            height: rp.height,
+          });
+        }
+      } else if (file.type.startsWith('image/')) {
+        const originalDataUrl = await fileToDataUrl(file);
+        const baseEnh = { ...DEFAULT_ENHANCEMENTS, fadedRecovery: preset };
+        const dataUrl = preset !== 'none'
+          ? await applyEnhancements(originalDataUrl, baseEnh)
+          : originalDataUrl;
         newPages.push({
           id: generateId(),
-          file,
-          type: 'pdf',
-          pageIndex: 0,
-          dataUrl,
-          originalDataUrl: dataUrl,
-          enhancements: { ...DEFAULT_ENHANCEMENTS },
-          rotation: 0,
-        });
-      } else {
-        // Image files
-        const dataUrl = await fileToDataUrl(file);
-        newPages.push({
-          id: generateId(),
+          fileName: file.name,
+          fileSize: file.size,
           file,
           type: 'image',
           dataUrl,
-          originalDataUrl: dataUrl,
-          enhancements: { ...DEFAULT_ENHANCEMENTS },
+          originalDataUrl,
+          enhancements: baseEnh,
           rotation: 0,
         });
       }
     }
 
-    setPages(prev => [...prev, ...newPages]);
-  }, []);
+    if (newPages.length > 0) {
+      setPages(prev => {
+        const updated = [...prev, ...newPages];
+        saveRecentDocument(updated).then(refreshRecent);
+        return updated;
+      });
+    }
+  }, [settings.defaults.defaultEnhancementPreset, refreshRecent]);
 
   const removePage = useCallback((id: string) => {
     setPages(prev => {
       const next = prev.filter(p => p.id !== id);
+      setCurrentPageIndex(idx => Math.min(idx, Math.max(0, next.length - 1)));
       return next;
     });
-    setCurrentPageIndex(prev => Math.max(0, prev - 1));
   }, []);
 
   const movePage = useCallback((fromIndex: number, toIndex: number) => {
@@ -85,8 +185,23 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
     setPrintSettings(prev => ({ ...prev, ...updates }));
   }, []);
 
-  const clearAll = useCallback(() => {
+  const resetPrintSettingsToDefaults = useCallback(() => {
+    setPrintSettings(buildDefaultsPrintSettings());
+  }, [buildDefaultsPrintSettings]);
+
+  const clearAll = useCallback(async () => {
     setPages([]);
+    setCurrentPageIndex(0);
+    await clearTempDocuments();
+  }, []);
+
+  const clearRecent = useCallback(async () => {
+    await clearRecentHistory();
+    setRecentDocuments([]);
+  }, []);
+
+  const loadRecentDoc = useCallback((doc: RecentDocument) => {
+    setPages(doc.pages as DocumentPage[]);
     setCurrentPageIndex(0);
   }, []);
 
@@ -96,14 +211,19 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
       currentPageIndex,
       printSettings,
       connectedPrinter,
+      recentDocuments,
       addFiles,
       removePage,
       movePage,
       updatePage,
       setCurrentPageIndex,
       updatePrintSettings,
+      resetPrintSettingsToDefaults,
       setConnectedPrinter,
       clearAll,
+      clearRecent,
+      loadRecentDoc,
+      refreshRecent,
     }}>
       {children}
     </DocumentContext.Provider>

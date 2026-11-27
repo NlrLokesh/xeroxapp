@@ -23,7 +23,6 @@ function loadSettings(): AppSettings {
     const stored = localStorage.getItem(SETTINGS_KEY);
     if (stored) {
       const parsed = JSON.parse(stored);
-      // Deep merge with defaults to handle new settings keys
       return deepMerge(DEFAULT_APP_SETTINGS, parsed);
     }
   } catch {
@@ -64,27 +63,46 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
   }, [settings]);
 
-  // Apply theme
+  // Apply theme + system listener
   useEffect(() => {
     const { theme } = settings.appearance;
     const root = document.documentElement;
-    if (theme === 'dark') {
-      root.classList.add('dark');
-      root.classList.remove('light');
-    } else if (theme === 'light') {
-      root.classList.add('light');
-      root.classList.remove('dark');
-    } else {
-      const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-      if (prefersDark) {
+    const apply = (isDark: boolean) => {
+      if (isDark) {
         root.classList.add('dark');
         root.classList.remove('light');
       } else {
         root.classList.add('light');
         root.classList.remove('dark');
       }
+      const metaTheme = document.querySelector('meta[name="theme-color"]');
+      if (metaTheme) {
+        metaTheme.setAttribute('content', isDark ? '#0a0f1e' : '#f1f5f9');
+      }
+    };
+
+    if (theme === 'dark') {
+      apply(true);
+    } else if (theme === 'light') {
+      apply(false);
+    } else {
+      const mq = window.matchMedia('(prefers-color-scheme: dark)');
+      apply(mq.matches);
+      const handler = (e: MediaQueryListEvent) => apply(e.matches);
+      mq.addEventListener('change', handler);
+      return () => mq.removeEventListener('change', handler);
     }
   }, [settings.appearance.theme]);
+
+  // Apply density class
+  useEffect(() => {
+    const root = document.documentElement;
+    if (settings.appearance.density === 'compact') {
+      root.classList.add('compact');
+    } else {
+      root.classList.remove('compact');
+    }
+  }, [settings.appearance.density]);
 
   const updateSettings = (updates: Partial<AppSettings>) => {
     setSettings(prev => deepMerge(prev, updates));

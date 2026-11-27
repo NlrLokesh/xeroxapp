@@ -1,82 +1,33 @@
 # Xerox Editor
 
-**Smart Mobile Xerox Printing PWA**
+**Customizable Smart Mobile Xerox Printing PWA**
 
-A beautiful, mobile-first Progressive Web App for uploading, enhancing and printing documents with Xerox printers.
+A mobile-first Progressive Web App for uploading, enhancing, cropping, configuring, and printing documents locally in the browser, with a companion Kotlin Android USB Host bridge for direct USB inspection and Android Print Framework integration.
 
-## ✨ Features
+## Workflow
 
-- 📄 **Upload** — Images (JPG, PNG, WebP) and PDFs
-- ✂️ **Crop & Enhance** — Brightness, contrast, sharpness, faded photo recovery, and more — all locally
-- 🖨️ **Print Settings** — Paper size, orientation, copies, color mode, duplex, scaling
-- 🔌 **Printer Connection** — USB detection, Android companion app support
-- ⚙️ **App Settings** — Full control over which features are visible
-- 🌙 **Dark/Light Mode** — System-aware theming
-- 📲 **PWA** — Installable on Android, works offline
+`UPLOAD → CROP & ENHANCE → PRINT SETTINGS → CONNECT PRINTER → PRINT`
 
-## 🛠️ Tech Stack
+## Features
 
-| Technology | Purpose |
-|---|---|
-| React 18 + TypeScript | UI framework |
-| Vite | Build tool |
-| Tailwind CSS | Styling |
-| React Router | Navigation |
-| pdf-lib | PDF generation |
-| pdfjs-dist | PDF rendering |
-| Canvas 2D API | Local image processing |
-| localStorage | Settings persistence |
-| vite-plugin-pwa | PWA support |
+- **Upload Module**: Multiple images (`JPG`, `JPEG`, `PNG`, `WebP`), multi-page `PDF` rendering via `pdfjs-dist`, mobile camera capture, gallery/file manager, drag & button page reordering, page removal, and combining images + PDFs into one merged PDF via `pdf-lib`.
+- **Crop & Enhance**: Local Canvas 2D processing with 4-corner manual crop + perspective correction, automatic document edge detection, rotation, resize, image scaling, brightness, contrast, sharpness, exposure, grayscale, B&W, shadow removal, background cleaning, noise reduction, Auto Enhance, original vs enhanced comparison, and undo/redo/reset.
+- **Faded Photo Recovery**: One-tap recovery (`Light`, `Balanced`, `Strong`) that neutralizes yellowed paper, lifts shadows, and sharpens faded text.
+- **Paper & Print Settings**: `A4`, `A3`, `A5`, `Legal`, `Letter`, `Custom` (mm), Portrait/Landscape, copies, single/double-sided, long/short-edge duplex binding, custom page ranges, scaling (`Actual`, `Fit`, `Custom %`), Color/Grayscale/B&W, pages per sheet (`1`, `2`, `4`), margins, and collation, with printer capability enforcement.
+- **Complete App Settings**: 8 expandable categories (`Home Screen`, `Upload`, `Editing`, `Print Settings`, `Printer`, `Appearance`, `Defaults`, `Data & Storage`) that dynamically show/hide controls across the app and persist in `localStorage` + `IndexedDB`.
+- **PWA & Offline Support**: Valid PNG manifest icons, Workbox precache (including local PDF.js worker), offline shell, and local IndexedDB storage for recent/temporary documents.
 
-## 🚀 Getting Started
+## Hardware & USB Printing Notes
 
-### Prerequisites
-- Node.js 18+
-- npm 9+
+- **Browser WebUSB**: Detects USB Printer Class (`0x07`) and Xerox (`VID 0x0924`) descriptors where supported by Chrome, and honestly warns that browsers alone cannot spool raw PCL/PostScript/GDI print streams over USB.
+- **Kotlin Android Companion App (`android-companion/`)**: Uses Android `UsbManager` + `ACTION_USB_PERMISSION`, reads IEEE-1284 `GET_DEVICE_ID` command sets (`CMD:`), allows raw USB bulk transfer only when the printer advertises direct PDF support, and falls back to Android's native `PrintManager` (`PrintFramework`) for universal printer compatibility (Xerox Print Service Plugin, Mopria, etc.).
+- **System Print Dialog**: Clean `@media print` sheet formatting + downloadable print-ready PDF via `pdf-lib`.
 
-### Development
+## Development & Build
+
 ```bash
-git clone https://github.com/NlrLokesh/xeroxapp.git
-cd xeroxapp
 npm install
-npm run dev
+npm run dev      # Start local dev server
+npm run build    # Type-check & build production PWA into dist/
+npm run preview  # Preview production build
 ```
-Open http://localhost:5173
-
-### Build
-```bash
-npm run build
-```
-
-### Preview Build
-```bash
-npm run preview
-```
-
-## 📱 Installing on Android
-1. Open in Chrome on Android
-2. Tap menu → **Add to Home Screen**
-3. App installs as a PWA
-
-## ⚙️ App Settings
-Toggle every feature via the Settings page — changes survive refresh and reinstall.
-
-## 🔒 Privacy
-- All processing happens locally in-browser
-- No documents uploaded automatically
-- No paid APIs required
-
-## 📂 Project Structure
-```
-src/
-├── components/layout/     # Header, BottomNav
-├── components/preview/    # DocumentPreview
-├── contexts/              # DocumentContext, SettingsContext
-├── pages/                 # All page components
-├── types/index.ts         # TypeScript types
-├── utils/helpers.ts
-└── utils/imageProcessing.ts
-```
-
-## 📜 License
-MIT License

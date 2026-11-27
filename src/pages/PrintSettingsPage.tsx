@@ -1,40 +1,97 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  FileText, RotateCw, Layers, Copy, ChevronDown, ChevronUp, ArrowRight, LucideIcon
-} from 'lucide-react';import { useSettings } from '../contexts/SettingsContext';
+  FileText, RotateCw, Layers, Copy, ChevronDown, ChevronUp, ArrowRight, AlertTriangle, type LucideIcon
+} from 'lucide-react';
+import { useSettings } from '../contexts/SettingsContext';
 import { useDocument } from '../contexts/DocumentContext';
 import PageHeader from '../components/layout/PageHeader';
-import { PrintSettings, PaperSize, Orientation, ColorMode, PrintSides, ScalingMode, PagesPerSheet } from '../types';
+import { PrintSettings, PaperSize, ColorMode, ScalingMode, PagesPerSheet } from '../types';
 import { cn } from '../utils/helpers';
 
 export default function PrintSettingsPage() {
   const navigate = useNavigate();
   const { settings } = useSettings();
-  const { printSettings, updatePrintSettings } = useDocument();
+  const { printSettings, updatePrintSettings, connectedPrinter } = useDocument();
   const { printSettingsVisibility: v } = settings;
 
   const set = <K extends keyof PrintSettings>(key: K, value: PrintSettings[K]) =>
     updatePrintSettings({ [key]: value });
 
+  const colorUnsupported = connectedPrinter?.capabilities.supportsColor === false;
+  const duplexUnsupported = connectedPrinter?.capabilities.supportsDuplex === false;
+  const maxCopies = connectedPrinter?.capabilities.maxCopies ?? 99;
+  const supportedSizes = connectedPrinter?.capabilities.supportedPaperSizes;
+
+  const anyVisible = Object.values(v).some(Boolean);
+
   return (
     <div className="page-container pb-28 min-h-screen">
       <PageHeader title="Print Settings" showBack showSettings />
 
-      <div className="px-4 space-y-3">
+      <div className="px-4 space-y-3 max-w-3xl mx-auto">
+        {connectedPrinter && (
+          <div className="glass-card p-3 flex items-center gap-2.5 border-cyan-500/20 bg-cyan-500/5 text-xs text-slate-300">
+            <AlertTriangle size={15} className="text-cyan-400 flex-shrink-0" />
+            <span>
+              Using capability profile for <strong>{connectedPrinter.name}</strong>. Unsupported hardware options are disabled.
+            </span>
+          </div>
+        )}
+
+        {!anyVisible && (
+          <div className="glass-card p-6 text-center text-sm text-slate-400">
+            All Print Settings options are hidden in App Settings. Default print settings will be used.
+          </div>
+        )}
+
         {/* Paper Size */}
         {v.paperSize && (
           <SettingCard title="Paper Size" icon={FileText}>
             <div className="grid grid-cols-3 gap-2">
-              {(['A4', 'A3', 'A5', 'Legal', 'Letter'] as PaperSize[]).map(size => (
-                <OptionButton
-                  key={size}
-                  label={size}
-                  active={printSettings.paperSize === size}
-                  onClick={() => set('paperSize', size)}
-                />
-              ))}
+              {(['A4', 'A3', 'A5', 'Legal', 'Letter', 'Custom'] as PaperSize[]).map(size => {
+                const isUnsupported =
+                  size !== 'Custom' &&
+                  supportedSizes &&
+                  supportedSizes.length > 0 &&
+                  !supportedSizes.includes(size);
+                return (
+                  <OptionButton
+                    key={size}
+                    label={isUnsupported ? `${size} (N/A)` : size}
+                    active={printSettings.paperSize === size}
+                    disabled={!!isUnsupported}
+                    onClick={() => set('paperSize', size)}
+                  />
+                );
+              })}
             </div>
+            {printSettings.paperSize === 'Custom' && (
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[11px] text-slate-400 block mb-1">Width (mm)</label>
+                  <input
+                    type="number"
+                    min={50}
+                    max={600}
+                    value={printSettings.customWidth}
+                    onChange={e => set('customWidth', Math.max(50, Number(e.target.value)))}
+                    className="input-field py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] text-slate-400 block mb-1">Height (mm)</label>
+                  <input
+                    type="number"
+                    min={50}
+                    max={900}
+                    value={printSettings.customHeight}
+                    onChange={e => set('customHeight', Math.max(50, Number(e.target.value)))}
+                    className="input-field py-2 text-sm"
+                  />
+                </div>
+              </div>
+            )}
           </SettingCard>
         )}
 
@@ -58,13 +115,21 @@ export default function PrintSettingsPage() {
               >
                 −
               </button>
-              <span className="text-2xl font-bold text-white w-12 text-center">{printSettings.copies}</span>
+              <input
+                type="number"
+                min={1}
+                max={maxCopies}
+                value={printSettings.copies}
+                onChange={e => set('copies', Math.min(maxCopies, Math.max(1, Number(e.target.value) || 1)))}
+                className="input-field w-20 text-center text-lg font-bold py-1.5"
+              />
               <button
-                onClick={() => set('copies', Math.min(99, printSettings.copies + 1))}
+                onClick={() => set('copies', Math.min(maxCopies, printSettings.copies + 1))}
                 className="btn-icon w-10 h-10 text-lg font-bold"
               >
                 +
               </button>
+              <span className="text-xs text-slate-500">Max {maxCopies}</span>
             </div>
           </SettingCard>
         )}
@@ -74,14 +139,15 @@ export default function PrintSettingsPage() {
           <SettingCard title="Colour Mode" icon={Layers}>
             <div className="grid grid-cols-3 gap-2">
               {([
-                { key: 'color', label: 'Color' },
-                { key: 'grayscale', label: 'Grayscale' },
-                { key: 'blackAndWhite', label: 'B&W' },
-              ] as Array<{ key: ColorMode; label: string }>).map(opt => (
+                { key: 'color', label: colorUnsupported ? 'Color (Unsupported)' : 'Color', disabled: colorUnsupported },
+                { key: 'grayscale', label: 'Grayscale', disabled: false },
+                { key: 'blackAndWhite', label: 'B&W', disabled: false },
+              ] as Array<{ key: ColorMode; label: string; disabled: boolean }>).map(opt => (
                 <OptionButton
                   key={opt.key}
                   label={opt.label}
                   active={printSettings.colorMode === opt.key}
+                  disabled={opt.disabled}
                   onClick={() => set('colorMode', opt.key)}
                 />
               ))}
@@ -94,13 +160,18 @@ export default function PrintSettingsPage() {
           <SettingCard title="Print Sides" icon={Layers}>
             <div className="grid grid-cols-2 gap-2">
               <OptionButton label="Single-sided" active={printSettings.printSides === 'single'} onClick={() => set('printSides', 'single')} />
-              <OptionButton label="Double-sided" active={printSettings.printSides === 'double'} onClick={() => set('printSides', 'double')} />
+              <OptionButton
+                label={duplexUnsupported ? 'Double (Unsupported)' : 'Double-sided'}
+                active={printSettings.printSides === 'double'}
+                disabled={duplexUnsupported}
+                onClick={() => set('printSides', 'double')}
+              />
             </div>
           </SettingCard>
         )}
 
         {/* Duplex Binding */}
-        {v.duplexBinding && printSettings.printSides === 'double' && (
+        {v.duplexBinding && printSettings.printSides === 'double' && !duplexUnsupported && (
           <SettingCard title="Duplex Binding" icon={Layers}>
             <div className="grid grid-cols-2 gap-2">
               <OptionButton label="Long Edge" active={printSettings.duplexBinding === 'longEdge'} onClick={() => set('duplexBinding', 'longEdge')} />
@@ -246,15 +317,23 @@ function SettingCard({ title, icon: Icon, children }: {
   );
 }
 
-function OptionButton({ label, active, onClick }: { label: string; active: boolean; onClick: () => void }) {
+function OptionButton({ label, active, disabled, onClick }: {
+  label: string;
+  active: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
   return (
     <button
       onClick={onClick}
+      disabled={disabled}
       className={cn(
-        'py-2.5 px-3 rounded-xl text-xs font-semibold border transition-all duration-200 text-center',
-        active
-          ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-400'
-          : 'bg-white/3 border-white/8 text-slate-400 hover:border-white/15 hover:text-slate-200'
+        'py-2.5 px-2.5 rounded-xl text-xs font-semibold border transition-all duration-200 text-center',
+        disabled
+          ? 'opacity-40 cursor-not-allowed bg-white/3 border-white/5 text-slate-500'
+          : active
+            ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-400'
+            : 'bg-white/3 border-white/8 text-slate-400 hover:border-white/15 hover:text-slate-200'
       )}
     >
       {label}

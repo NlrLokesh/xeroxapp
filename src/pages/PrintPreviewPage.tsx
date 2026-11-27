@@ -1,61 +1,207 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Printer, FileText, AlertTriangle, CheckCircle, X, RotateCcw } from 'lucide-react';
+import {
+  Printer, FileText, AlertTriangle, CheckCircle, RotateCcw,
+  Download, ChevronLeft, ChevronRight, XCircle
+} from 'lucide-react';
 import { useDocument } from '../contexts/DocumentContext';
 import { useSettings } from '../contexts/SettingsContext';
 import PageHeader from '../components/layout/PageHeader';
 import { cn, PAPER_SIZES_MM } from '../utils/helpers';
+import { DEFAULT_PRINT_SETTINGS, PrintSettings } from '../types';
+import { generatePrintPdf, parsePageRange } from '../utils/pdfUtils';
 
 type PrintStatus = 'idle' | 'printing' | 'success' | 'error';
 
+const MARGIN_PX: Record<PrintSettings['margins'], number> = {
+  none: 0,
+  minimal: 6,
+  normal: 14,
+  wide: 24,
+};
+
 export default function PrintPreviewPage() {
   const navigate = useNavigate();
-  const { pages, currentPageIndex, printSettings, connectedPrinter } = useDocument();
+  const { pages, printSettings, connectedPrinter } = useDocument();
   const { settings } = useSettings();
-  const [printStatus, setPrintStatus] = useState<PrintStatus>('idle');
-  const [errorMsg, setErrorMsg] = useState('');
+  const vis = settings.printSettingsVisibility;
 
-  const currentPage = pages[currentPageIndex];
-  const paperDims = PAPER_SIZES_MM[printSettings.paperSize] || PAPER_SIZES_MM['A4'];
-  const isLandscape = printSettings.orientation === 'landscape';
-  const previewW = isLandscape ? 220 : 160;
-  const previewH = isLandscape ? 160 : 220;
+  const [printStatus, setPrintStatus] = useState<PrintStatus>('idle');
+  const [statusMessage, setStatusMessage] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+  const [sheetIndex, setSheetIndex] = useState(0);
+  const [generatingPdf, setGeneratingPdf] = useState(false);
+
+  // Disabled visibility / unsupported hardware options are NEVER sent to the printer
+  const effectiveSettings = useMemo<PrintSettings>(() => {
+    const colorDisabledByHw = connectedPrinter?.capabilities.supportsColor === false;
+    const duplexDisabledByHw = connectedPrinter?.capabilities.supportsDuplex === false;
+
+    return {
+      paperSize: vis.paperSize ? printSettings.paperSize : settings.defaults.paperSize,
+      customWidth: printSettings.customWidth,
+      customHeight: printSettings.customHeight,
+      orientation: vis.orientation ? printSettings.orientation : settings.defaults.orientation,
+      copies: vis.copies
+        ? Math.min(connectedPrinter?.capabilities.maxCopies ?? 99, printSettings.copies)
+        : settings.defaults.copies,
+      printSides: vis.printSides && !duplexDisabledByHw ? printSettings.printSides : 'single',
+      duplexBinding: vis.duplexBinding ? printSettings.duplexBinding : DEFAULT_PRINT_SETTINGS.duplexBinding,
+      pageRange: vis.pageRange ? printSettings.pageRange : 'all',
+      customPageRange: vis.pageRange ? printSettings.customPageRange : '',
+      scaling: vis.scaling ? printSettings.scaling : settings.defaults.scalingMode,
+      customScalePercent: printSettings.customScalePercent,
+      colorMode: vis.colorMode
+        ? (colorDisabledByHw && printSettings.colorMode === 'color' ? 'grayscale' : printSettings.colorMode)
+        : (colorDisabledByHw && settings.defaults.colorMode === 'color' ? 'grayscale' : settings.defaults.colorMode),
+      pagesPerSheet: vis.pagesPerSheet ? printSettings.pagesPerSheet : 1,
+      margins: vis.margins ? printSettings.margins : 'normal',
+      collate: vis.collation ? printSettings.collate : true,
+    };
+  }, [vis, printSettings, settings.defaults, connectedPrinter]);
+
+  const selectedIndices = useMemo(() => {
+    return effectiveSettings.pageRange === 'custom'
+      ? parsePageRange(effectiveSettings.customPageRange, pages.length)
+      : pages.map((_, i) => i);
+  }, [effectiveSettings.pageRange, effectiveSettings.customPageRange, pages]);
+
+  const selectedPages = useMemo(() => selectedIndices.map(i => pages[i]).filter(Boolean), [selectedIndices, pages]);
+
+  // Group into sheets according to pagesPerSheet
+  const sheets = useMemo(() => {
+    const perSheet = effectiveSettings.pagesPerSheet;
+    const out = [];
+    for (let i = 0; i < selectedPages.length; i += perSheet) {
+      out.push(selectedPages.slice(i, i + perSheet));
+    }
+    return out;
+  }, [selectedPages, effectiveSettings.pagesPerSheet]);
+
+  const safeSheetIdx = Math.min(sheetIndex, Math.max(0, sheets.length - 1));
+  const currentSheet = sheets[safeSheetIdx] || [];
+
+  const mmSize =
+    effectiveSettings.paperSize === 'Custom'
+      ? { width: effectiveSettings.customWidth || 210, height: effectiveSettings.customHeight || 297 }
+      : PAPER_SIZES_MM[effectiveSettings.paperSize] || PAPER_SIZES_MM.A4;
+
+  const isLandscape = effectiveSettings.orientation === 'landscape';
+  const aspectW = isLandscape ? mmSize.height : mmSize.width;
+  const aspectH = isLandscape ? mmSize.width : mmSize.height;
+  const previewW = isLandscape ? 280 : 200;
+  const previewH = Math.round((previewW * aspectH) / aspectW);
 
   const colorModeLabel = {
     color: 'Color',
     grayscale: 'Grayscale',
     blackAndWhite: 'Black & White',
-  }[printSettings.colorMode];
+  }[effectiveSettings.colorMode];
+
+  const handleDownloadPdf = async () => {
+    if (selectedPages.length === 0) return;
+    setGeneratingPdf(true);
+    setErrorMsg('');
+    try {
+      const pdfBytes = await generatePrintPdf(pages, effectiveSettings, true);
+      const blob = new Blob([pdfBytes.buffer as ArrayBuffer], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `xerox-print-${Date.now()}.pdf`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'PDF generation failed.');
+    } finally {
+      setGeneratingPdf(false);
+    }
+  };
 
   const handlePrint = async () => {
-    if (!connectedPrinter) {
-      setErrorMsg('No printer connected. Please connect a printer first.');
-      return;
-    }
-    if (pages.length === 0) {
-      setErrorMsg('No document loaded. Please upload a document first.');
+    if (selectedPages.length === 0) {
+      setErrorMsg('No document pages selected. Please upload a document first.');
       return;
     }
 
     setPrintStatus('printing');
     setErrorMsg('');
+    setStatusMessage('Preparing print-ready document...');
 
-    // Attempt to use Web Print API or native print
     try {
-      // Use browser's print dialog as fallback
+      // Case 1: Android Companion USB Direct Print (real UsbManager bridge)
+      if (
+        connectedPrinter?.connectionType === 'android-usb' &&
+        connectedPrinter.directUsbPrintSupported &&
+        window.XeroxAndroidBridge
+      ) {
+        const pdfBytes = await generatePrintPdf(pages, effectiveSettings, true);
+        const base64 = uint8ToBase64(pdfBytes);
+        const resultRaw = window.XeroxAndroidBridge.printPdfBase64(
+          connectedPrinter.id,
+          base64,
+          JSON.stringify(effectiveSettings)
+        );
+        const res = JSON.parse(resultRaw);
+        if (res.ok) {
+          setPrintStatus('success');
+          setStatusMessage(res.message || `Sent to ${connectedPrinter.name}`);
+        } else {
+          setPrintStatus('error');
+          setErrorMsg(res.message || 'USB printer rejected or failed the job.');
+        }
+        return;
+      }
+
+      // Case 2: Android Print Framework fallback inside Companion App
+      if (window.XeroxAndroidBridge?.isAvailable()) {
+        const pdfBytes = await generatePrintPdf(pages, effectiveSettings, false);
+        const base64 = uint8ToBase64(pdfBytes);
+        const resultRaw = window.XeroxAndroidBridge.printViaAndroidPrintFramework(
+          base64,
+          `XeroxEditor_${Date.now()}`
+        );
+        const res = JSON.parse(resultRaw);
+        if (res.ok) {
+          setPrintStatus('success');
+          setStatusMessage('Handed off to Android Print Framework.');
+        } else {
+          setPrintStatus('error');
+          setErrorMsg(res.message || 'Android Print Framework cancelled or failed.');
+        }
+        return;
+      }
+
+      // Case 3: Raw WebUSB selected without driver/PDL support -> refuse to fake success
+      if (connectedPrinter?.connectionType === 'webusb' && !connectedPrinter.directUsbPrintSupported) {
+        setPrintStatus('error');
+        setErrorMsg(
+          'Browser WebUSB cannot directly spool print jobs to this USB printer without the Kotlin Android Companion App. Switch printer to "System / Android Print Service" or download the Print-Ready PDF.'
+        );
+        return;
+      }
+
+      // Case 4: Standard OS / Browser Print Dialog using clean @media print sheets
+      setStatusMessage('Opening system print dialog...');
       window.print();
-      await new Promise(res => setTimeout(res, 2000));
-      setPrintStatus('success');
+      setPrintStatus('idle');
     } catch (err) {
       setPrintStatus('error');
-      setErrorMsg('Print failed. Please check your printer connection and try again.');
+      setErrorMsg(err instanceof Error ? err.message : 'Print failed. Check printer connection and try again.');
     }
   };
 
-  const handleRetry = () => {
+  const handleCancelPrint = () => {
+    if (window.XeroxAndroidBridge?.isAvailable()) {
+      window.XeroxAndroidBridge.cancelActiveJob();
+    }
     setPrintStatus('idle');
-    setErrorMsg('');
+    setStatusMessage('Print job cancelled.');
   };
+
+  const perSheet = effectiveSettings.pagesPerSheet;
+  const cols = perSheet === 4 ? 2 : perSheet === 2 ? (isLandscape ? 2 : 1) : 1;
+  const rows = perSheet === 4 ? 2 : perSheet === 2 ? (isLandscape ? 1 : 2) : 1;
 
   if (printStatus === 'success') {
     return (
@@ -63,11 +209,11 @@ export default function PrintPreviewPage() {
         <div className="w-20 h-20 rounded-full bg-green-500/15 flex items-center justify-center mb-6">
           <CheckCircle size={40} className="text-green-400" />
         </div>
-        <h2 className="text-2xl font-bold text-white mb-2">Print Sent!</h2>
+        <h2 className="text-2xl font-bold text-white mb-2">Print Job Submitted</h2>
         <p className="text-slate-400 text-center mb-8">
-          Your document was sent to {connectedPrinter?.name}
+          {statusMessage || `Sent to ${connectedPrinter?.name || 'System Print'}`}
         </p>
-        <button onClick={() => { navigate('/'); }} className="btn-primary px-10 py-3">
+        <button onClick={() => navigate('/')} className="btn-primary px-10 py-3">
           Back to Home
         </button>
       </div>
@@ -75,130 +221,256 @@ export default function PrintPreviewPage() {
   }
 
   return (
-    <div className="page-container pb-28 min-h-screen">
-      <PageHeader title="Print Preview" showBack />
+    <>
+      <div className="no-print page-container pb-28 min-h-screen">
+        <PageHeader title="Print Preview" showBack />
 
-      <div className="px-4 space-y-4">
-        {/* Document Preview */}
-        <div className="glass-card p-6 flex flex-col items-center">
-          <div
-            className="bg-white rounded-lg shadow-card overflow-hidden relative mb-3"
-            style={{ width: previewW, height: previewH }}
-          >
-            {currentPage ? (
-              <img
-                src={currentPage.dataUrl}
-                alt="Preview"
-                className="w-full h-full object-contain"
-                style={{
-                  transform: `rotate(${currentPage.rotation || 0}deg)`,
-                  filter: printSettings.colorMode === 'grayscale'
-                    ? 'grayscale(1)'
-                    : printSettings.colorMode === 'blackAndWhite'
-                      ? 'grayscale(1) contrast(2)'
-                      : 'none',
-                }}
-              />
-            ) : (
-              <div className="w-full h-full flex items-center justify-center bg-gray-100">
-                <FileText size={40} className="text-gray-300" />
+        <div className="px-4 space-y-4 max-w-4xl mx-auto md:grid md:grid-cols-12 md:gap-6 md:space-y-0 items-start">
+          {/* Accurate Visual Sheet Preview */}
+          <div className="md:col-span-6 glass-card p-5 flex flex-col items-center">
+            <div
+              className="bg-white rounded-lg shadow-card overflow-hidden grid gap-1 transition-all"
+              style={{
+                width: previewW,
+                height: previewH,
+                padding: MARGIN_PX[effectiveSettings.margins],
+                gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+                gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`,
+              }}
+            >
+              {currentSheet.length > 0 ? (
+                currentSheet.map((page) => (
+                  <div key={page.id} className="w-full h-full overflow-hidden flex items-center justify-center">
+                    <img
+                      src={page.dataUrl}
+                      alt={page.fileName}
+                      className="max-w-full max-h-full object-contain"
+                      style={{
+                        transform: `rotate(${page.rotation || 0}deg) scale(${
+                          effectiveSettings.scaling === 'custom'
+                            ? effectiveSettings.customScalePercent / 100
+                            : 1
+                        })`,
+                        filter: effectiveSettings.colorMode === 'grayscale'
+                          ? 'grayscale(1)'
+                          : effectiveSettings.colorMode === 'blackAndWhite'
+                            ? 'grayscale(1) contrast(2.2)'
+                            : 'none',
+                      }}
+                    />
+                  </div>
+                ))
+              ) : (
+                <div className="col-span-full row-span-full flex items-center justify-center bg-gray-100">
+                  <FileText size={40} className="text-gray-300" />
+                </div>
+              )}
+            </div>
+
+            {sheets.length > 1 && (
+              <div className="flex items-center gap-3 mt-3">
+                <button
+                  onClick={() => setSheetIndex(Math.max(0, safeSheetIdx - 1))}
+                  disabled={safeSheetIdx === 0}
+                  className="btn-icon w-8 h-8 disabled:opacity-30"
+                >
+                  <ChevronLeft size={15} />
+                </button>
+                <span className="text-xs text-slate-400">
+                  Sheet {safeSheetIdx + 1} / {sheets.length}
+                </span>
+                <button
+                  onClick={() => setSheetIndex(Math.min(sheets.length - 1, safeSheetIdx + 1))}
+                  disabled={safeSheetIdx === sheets.length - 1}
+                  className="btn-icon w-8 h-8 disabled:opacity-30"
+                >
+                  <ChevronRight size={15} />
+                </button>
               </div>
             )}
-          </div>
-          <p className="text-xs text-slate-500">
-            {printSettings.paperSize} · {printSettings.orientation === 'portrait' ? 'Portrait' : 'Landscape'}
-          </p>
-        </div>
 
-        {/* Print Summary */}
-        <div className="glass-card p-4 space-y-3">
-          <p className="text-sm font-bold text-white">Print Summary</p>
-          <div className="grid grid-cols-2 gap-2">
-            <SummaryItem label="Pages" value={`${pages.length} page${pages.length !== 1 ? 's' : ''}`} />
-            <SummaryItem label="Copies" value={`${printSettings.copies}`} />
-            <SummaryItem label="Paper" value={printSettings.paperSize} />
-            <SummaryItem label="Orientation" value={printSettings.orientation === 'portrait' ? 'Portrait' : 'Landscape'} />
-            <SummaryItem label="Color" value={colorModeLabel} />
-            <SummaryItem label="Sides" value={printSettings.printSides === 'single' ? 'Single' : 'Double'} />
-            <SummaryItem label="Pages/Sheet" value={`${printSettings.pagesPerSheet}`} />
-            <SummaryItem label="Scaling" value={
-              printSettings.scaling === 'custom'
-                ? `${printSettings.customScalePercent}%`
-                : printSettings.scaling === 'fit' ? 'Fit' : 'Actual'
-            } />
+            <p className="text-xs text-slate-500 mt-2">
+              {effectiveSettings.paperSize === 'Custom'
+                ? `${effectiveSettings.customWidth}×${effectiveSettings.customHeight}mm`
+                : effectiveSettings.paperSize}{' '}
+              · {effectiveSettings.orientation} · {effectiveSettings.margins} margins
+            </p>
           </div>
-        </div>
 
-        {/* Printer Info */}
-        {connectedPrinter ? (
-          <div className="glass-card p-4 flex items-center gap-3 border-green-500/20 bg-green-500/5">
-            <Printer size={20} className="text-green-400 flex-shrink-0" />
-            <div>
-              <p className="text-sm font-semibold text-white">{connectedPrinter.name}</p>
-              <p className="text-xs text-green-400">● Ready</p>
+          {/* Right column: Summary + Actions */}
+          <div className="md:col-span-6 space-y-4">
+            <div className="glass-card p-4 space-y-3">
+              <p className="text-sm font-bold text-white">Print Summary</p>
+              <div className="grid grid-cols-2 gap-2">
+                <SummaryItem label="Selected Pages" value={`${selectedPages.length} of ${pages.length}`} />
+                <SummaryItem label="Copies" value={`${effectiveSettings.copies}`} />
+                <SummaryItem label="Paper" value={effectiveSettings.paperSize} />
+                <SummaryItem label="Orientation" value={effectiveSettings.orientation} />
+                <SummaryItem label="Color" value={colorModeLabel} />
+                <SummaryItem label="Sides" value={effectiveSettings.printSides === 'single' ? 'Single' : `Double (${effectiveSettings.duplexBinding})`} />
+                <SummaryItem label="Pages/Sheet" value={`${effectiveSettings.pagesPerSheet}`} />
+                <SummaryItem label="Scaling" value={
+                  effectiveSettings.scaling === 'custom'
+                    ? `${effectiveSettings.customScalePercent}%`
+                    : effectiveSettings.scaling
+                } />
+              </div>
             </div>
-          </div>
-        ) : (
-          <div className="glass-card p-4 flex items-center gap-3 border-orange-500/20 bg-orange-500/5">
-            <AlertTriangle size={20} className="text-orange-400 flex-shrink-0" />
-            <div>
-              <p className="text-sm font-semibold text-white">No Printer Connected</p>
-              <button onClick={() => navigate('/printer')} className="text-xs text-cyan-400 hover:text-cyan-300">
-                Connect a printer →
-              </button>
-            </div>
-          </div>
-        )}
 
-        {/* Error */}
-        {errorMsg && (
-          <div className="glass-card p-4 border-red-500/30 bg-red-500/5 flex items-start gap-3">
-            <AlertTriangle size={18} className="text-red-400 flex-shrink-0 mt-0.5" />
-            <div>
-              <p className="text-sm text-red-300">{errorMsg}</p>
-              <button onClick={handleRetry} className="text-xs text-cyan-400 mt-1 flex items-center gap-1 hover:text-cyan-300">
-                <RotateCcw size={12} /> Try again
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Print Now button */}
-        {printStatus !== 'printing' ? (
-          <button
-            onClick={handlePrint}
-            disabled={!connectedPrinter || pages.length === 0}
-            className={cn(
-              'w-full py-5 rounded-2xl font-bold text-xl flex items-center justify-center gap-3 transition-all duration-200 active:scale-95',
-              connectedPrinter && pages.length > 0
-                ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-glow-cyan hover:shadow-glow-cyan'
-                : 'bg-white/5 border border-white/10 text-slate-500 cursor-not-allowed'
+            {/* Selected Printer */}
+            {connectedPrinter ? (
+              <div className={cn(
+                'glass-card p-4 flex items-center justify-between gap-3',
+                connectedPrinter.status === 'ready'
+                  ? 'border-green-500/20 bg-green-500/5'
+                  : 'border-amber-500/20 bg-amber-500/5'
+              )}>
+                <div className="flex items-center gap-3 min-w-0">
+                  <Printer size={20} className={connectedPrinter.status === 'ready' ? 'text-green-400' : 'text-amber-400'} />
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-white truncate">{connectedPrinter.name}</p>
+                    <p className={cn('text-xs', connectedPrinter.status === 'ready' ? 'text-green-400' : 'text-amber-400')}>
+                      ● {connectedPrinter.status === 'ready' ? 'Ready to print' : 'Detected only (use System Print or Android App)'}
+                    </p>
+                  </div>
+                </div>
+                <button onClick={() => navigate('/printer')} className="text-xs text-cyan-400 flex-shrink-0">
+                  Change
+                </button>
+              </div>
+            ) : (
+              <div className="glass-card p-4 flex items-center justify-between gap-3 border-cyan-500/20 bg-cyan-500/5">
+                <div className="flex items-center gap-3">
+                  <Printer size={20} className="text-cyan-400 flex-shrink-0" />
+                  <div>
+                    <p className="text-sm font-semibold text-white">System / OS Print Dialog</p>
+                    <p className="text-xs text-slate-400">Or connect a USB printer</p>
+                  </div>
+                </div>
+                <button onClick={() => navigate('/printer')} className="text-xs text-cyan-400 flex-shrink-0">
+                  Connect →
+                </button>
+              </div>
             )}
-          >
-            <Printer size={24} />
-            PRINT NOW
-          </button>
-        ) : (
-          <div className="w-full py-5 rounded-2xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center gap-3">
-            <div className="spinner" />
-            <span className="text-cyan-400 font-semibold">Printing...</span>
-          </div>
-        )}
 
-        <p className="text-xs text-slate-500 text-center pb-2">
-          Total: {pages.length * printSettings.copies} sheet{pages.length * printSettings.copies !== 1 ? 's' : ''}
-          {printSettings.printSides === 'double' ? ' (double-sided)' : ''}
-        </p>
+            {errorMsg && (
+              <div className="glass-card p-4 border-red-500/30 bg-red-500/5 flex items-start gap-3">
+                <AlertTriangle size={18} className="text-red-400 flex-shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-xs text-red-300">{errorMsg}</p>
+                  <button
+                    onClick={() => { setPrintStatus('idle'); setErrorMsg(''); }}
+                    className="text-xs text-cyan-400 mt-1.5 flex items-center gap-1 hover:text-cyan-300"
+                  >
+                    <RotateCcw size={12} /> Dismiss & retry
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Generate PDF */}
+            <button
+              onClick={handleDownloadPdf}
+              disabled={generatingPdf || selectedPages.length === 0}
+              className="btn-secondary w-full py-3.5 text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-40"
+            >
+              <Download size={17} />
+              {generatingPdf ? 'Generating PDF...' : 'Download Print-Ready PDF'}
+            </button>
+
+            {/* Print Now */}
+            {printStatus !== 'printing' ? (
+              <button
+                onClick={handlePrint}
+                disabled={selectedPages.length === 0}
+                className={cn(
+                  'w-full py-4 rounded-2xl font-bold text-lg flex items-center justify-center gap-3 transition-all duration-200 active:scale-95',
+                  selectedPages.length > 0
+                    ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-glow-cyan'
+                    : 'bg-white/5 border border-white/10 text-slate-500 cursor-not-allowed'
+                )}
+              >
+                <Printer size={22} />
+                PRINT NOW
+              </button>
+            ) : (
+              <div className="space-y-2">
+                <div className="w-full py-4 rounded-2xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center gap-3">
+                  <div className="spinner" />
+                  <span className="text-cyan-400 text-sm font-semibold">{statusMessage || 'Printing...'}</span>
+                </div>
+                <button
+                  onClick={handleCancelPrint}
+                  className="btn-secondary w-full py-2.5 text-xs text-red-400 flex items-center justify-center gap-1.5"
+                >
+                  <XCircle size={14} /> Cancel Job
+                </button>
+              </div>
+            )}
+
+            <p className="text-xs text-slate-500 text-center pb-2">
+              Total sheets: {sheets.length * effectiveSettings.copies}
+              {effectiveSettings.printSides === 'double' ? ' (double-sided)' : ''}
+            </p>
+          </div>
+        </div>
       </div>
-    </div>
+
+      {/* Hidden Print-Only Area for clean browser / OS printing */}
+      <div className="print-only-area">
+        {Array.from({ length: effectiveSettings.copies }).map((_, copyIdx) =>
+          sheets.map((sheet, sIdx) => (
+            <div
+              key={`${copyIdx}-${sIdx}`}
+              className="print-sheet"
+              style={{
+                padding: `${MARGIN_PX[effectiveSettings.margins]}mm`,
+                gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+                gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`,
+                gap: perSheet > 1 ? '4mm' : '0',
+              }}
+            >
+              {sheet.map(page => (
+                <div key={page.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '100%', height: '100%', overflow: 'hidden' }}>
+                  <img
+                    src={page.dataUrl}
+                    alt={page.fileName}
+                    style={{
+                      maxWidth: '100%',
+                      maxHeight: '100%',
+                      objectFit: 'contain',
+                      transform: `rotate(${page.rotation || 0}deg)`,
+                      filter: effectiveSettings.colorMode === 'grayscale'
+                        ? 'grayscale(1)'
+                        : effectiveSettings.colorMode === 'blackAndWhite'
+                          ? 'grayscale(1) contrast(2.2)'
+                          : 'none',
+                    }}
+                  />
+                </div>
+              ))}
+            </div>
+          ))
+        )}
+      </div>
+    </>
   );
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const len = bytes.byteLength;
+  for (let i = 0; i < len; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
 }
 
 function SummaryItem({ label, value }: { label: string; value: string }) {
   return (
     <div className="bg-white/3 rounded-xl px-3 py-2">
       <p className="text-xs text-slate-500">{label}</p>
-      <p className="text-sm font-semibold text-white">{value}</p>
+      <p className="text-sm font-semibold text-white capitalize truncate">{value}</p>
     </div>
   );
 }
