@@ -9,31 +9,12 @@ import { useDocument } from '../contexts/DocumentContext';
 import PageHeader from '../components/layout/PageHeader';
 import { PrinterInfo } from '../types';
 import { cn } from '../utils/helpers';
-
-interface UsbNavigator {
-  usb: {
-    getDevices: () => Promise<USBDeviceLike[]>;
-    requestDevice: (opts: { filters: Array<{ vendorId?: number; classCode?: number }> }) => Promise<USBDeviceLike>;
-  };
-}
-
-interface USBDeviceLike {
-  vendorId: number;
-  productId: number;
-  manufacturerName?: string;
-  productName?: string;
-  serialNumber?: string;
-  configuration?: {
-    interfaces: Array<{
-      interfaceNumber: number;
-      alternates: Array<{
-        interfaceClass: number;
-        interfaceSubclass: number;
-        interfaceProtocol: number;
-      }>;
-    }>;
-  };
-}
+import {
+  probeWebUsbPrinter,
+  sendWebUsbTestPage,
+  WebUsbDevice,
+  WebUsbNavigator,
+} from '../utils/webUsbPrinter';
 
 const SYSTEM_PRINT_OPTION: PrinterInfo = {
   id: 'system-print-framework',
@@ -78,46 +59,14 @@ export default function PrinterPage() {
         // ignore parse errors
       }
     } else if (webUsbAvailable) {
-      (navigator as unknown as UsbNavigator).usb.getDevices().then(devices => {
+      (navigator as unknown as WebUsbNavigator).usb.getDevices().then(async devices => {
         if (devices.length > 0) {
-          setDetectedPrinters(devices.map(mapWebUsbDevice));
+          const probed = await Promise.all(devices.map(d => probeWebUsbPrinter(d)));
+          setDetectedPrinters(probed);
         }
       }).catch(() => {});
     }
   }, [androidBridgeAvailable, webUsbAvailable]);
-
-  function mapWebUsbDevice(device: USBDeviceLike): PrinterInfo {
-    const hasPrinterClass = device.configuration?.interfaces?.some(iface =>
-      iface.alternates.some(alt => alt.interfaceClass === 7)
-    ) ?? false;
-
-    const mfg = device.manufacturerName || `VID 0x${device.vendorId.toString(16).padStart(4, '0')}`;
-    const model = device.productName || `PID 0x${device.productId.toString(16).padStart(4, '0')}`;
-
-    return {
-      id: `webusb-${device.vendorId}-${device.productId}`,
-      name: `${mfg} ${model}`.trim(),
-      manufacturer: mfg,
-      model,
-      vendorId: device.vendorId,
-      productId: device.productId,
-      serialNumber: device.serialNumber,
-      connectionType: 'webusb',
-      status: hasPrinterClass ? 'detected' : 'unsupported',
-      directUsbPrintSupported: false,
-      compatibilityWarning: hasPrinterClass
-        ? 'USB Printer Class (0x07) detected, but browser WebUSB cannot verify PDL support or bypass OS kernel printer drivers. Use Android Companion App or System Print.'
-        : 'Device does not advertise USB Printer Class (0x07). Not verified as a compatible printer.',
-      capabilities: {
-        supportsColor: null,
-        supportsDuplex: null,
-        supportedPaperSizes: [],
-        maxCopies: 99,
-        supportedPagesPerSheet: [1, 2, 4, 6, 9, 16],
-        supportedLanguages: ['Unverified in WebUSB'],
-      },
-    };
-  }
 
   const scanForPrinters = async () => {
     setScanning(true);
@@ -138,15 +87,20 @@ export default function PrinterPage() {
       if (webUsbAvailable) {
         try {
           // Request USB Printer Class (0x07) or Xerox Vendor ID (0x0924)
-          const device = await (navigator as unknown as UsbNavigator).usb.requestDevice({
+          const device: WebUsbDevice = await (navigator as unknown as WebUsbNavigator).usb.requestDevice({
             filters: [{ classCode: 7 }, { vendorId: 0x0924 }],
           });
-          const mapped = mapWebUsbDevice(device);
+          const mapped = await probeWebUsbPrinter(device);
           setDetectedPrinters(prev => {
             const others = prev.filter(p => p.id !== mapped.id);
             return [mapped, ...others];
           });
-          setScanNote('USB device descriptor read. Note: browser WebUSB only inspects hardware and cannot directly spool raw PCL/PS/GDI jobs.');
+          setConnectedPrinter(mapped);
+          if (mapped.directUsbPrintSupported) {
+            setScanNote(`Ready! Detected ${mapped.capabilities.supportedLanguages.join(', ')} over IEEE 1284.`);
+          } else {
+            setScanNote(mapped.compatibilityWarning || 'USB printer detected. Print will use System / Android Print Service.');
+          }
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           if (msg.includes('No device selected')) {
@@ -213,11 +167,20 @@ export default function PrinterPage() {
       return;
     }
 
-    // Raw WebUSB cannot print a test page directly without driver/PDL
-    setTestResult({
-      ok: false,
-      msg: 'Cannot send a raw test page via browser WebUSB alone (OS kernel driver / printer PDL required). Select System / Android Print Service or use the Kotlin Android Companion App.',
-    });
+    if (connectedPrinter.connectionType === 'webusb') {
+      if (connectedPrinter.directUsbPrintSupported) {
+        setTestResult({ ok: true, msg: 'Sending USB test page...' });
+        const res = await sendWebUsbTestPage(connectedPrinter);
+        setTestResult({ ok: res.ok, msg: res.message });
+        return;
+      }
+      setTestResult({
+        ok: false,
+        msg: 'Raw WebUSB test page requires PDF, PostScript, or PCL5. Opening System / Android Print Dialog...',
+      });
+      window.print();
+      return;
+    }
   };
 
   return (

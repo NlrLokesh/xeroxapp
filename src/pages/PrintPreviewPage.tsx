@@ -10,6 +10,7 @@ import PageHeader from '../components/layout/PageHeader';
 import { cn, getNUpGrid, getPlacementAlign, PAPER_SIZES_MM } from '../utils/helpers';
 import { DEFAULT_PRINT_SETTINGS, PrintSettings } from '../types';
 import { generatePrintPdf, parsePageRange } from '../utils/pdfUtils';
+import { printViaWebUsb } from '../utils/webUsbPrinter';
 
 type PrintStatus = 'idle' | 'printing' | 'success' | 'error';
 
@@ -178,16 +179,32 @@ export default function PrintPreviewPage() {
         return;
       }
 
-      // Case 3: Raw WebUSB selected without driver/PDL support -> refuse to fake success
-      if (connectedPrinter?.connectionType === 'webusb' && !connectedPrinter.directUsbPrintSupported) {
-        setPrintStatus('error');
-        setErrorMsg(
-          'Browser WebUSB cannot directly spool print jobs to this USB printer without the Kotlin Android Companion App. Switch printer to "System / Android Print Service" or download the Print-Ready PDF.'
-        );
+      // Case 3: Direct WebUSB Print when printer advertises PDF / PostScript / PCL5
+      if (connectedPrinter?.connectionType === 'webusb' && connectedPrinter.directUsbPrintSupported) {
+        setStatusMessage(`Spooling directly to ${connectedPrinter.name} via USB...`);
+        const res = await printViaWebUsb(connectedPrinter, pages, effectiveSettings);
+        if (res.ok) {
+          setPrintStatus('success');
+          setStatusMessage(res.message);
+          return;
+        }
+        // If direct WebUSB transfer failed (e.g. OS claimed interface), fall back to OS Print Dialog
+        setStatusMessage(`${res.message} Opening System Print dialog...`);
+        window.print();
+        setPrintStatus('idle');
         return;
       }
 
-      // Case 4: Standard OS / Browser Print Dialog using clean @media print sheets
+      // Case 4: WebUSB detected printer without PDF/PS/PCL5 (e.g. proprietary SPL/GDI or OS-claimed)
+      // Open the OS / Android Print Service dialog directly instead of blocking the user
+      if (connectedPrinter?.connectionType === 'webusb') {
+        setStatusMessage('Opening System / Android Print Dialog...');
+        window.print();
+        setPrintStatus('idle');
+        return;
+      }
+
+      // Case 5: Standard OS / Browser Print Dialog using clean @media print sheets
       setStatusMessage('Opening system print dialog...');
       window.print();
       setPrintStatus('idle');
