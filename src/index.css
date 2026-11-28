@@ -153,6 +153,21 @@
     @apply bg-white border-slate-300 text-slate-900 placeholder-slate-400;
   }
 
+  .bottom-nav-bar {
+    background-color: rgba(13, 21, 38, 0.92);
+  }
+
+  .sticky-preview-bar {
+    background-color: rgba(10, 15, 30, 0.96);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .light .sticky-preview-bar {
+    background-color: rgba(241, 245, 249, 0.96);
+    border-bottom: 1px solid rgba(15, 23, 42, 0.12);
+  }
+
   .light .bottom-nav-bar {
     @apply bg-white/95 border-slate-200 !important;
   }

@@ -22,6 +22,8 @@ export interface ImageEnhancements {
   resizeWidth?: number;
   resizeHeight?: number;
   cropCorners?: CropCorners;
+  cropPreset?: CropPreset;
+  customCropRatio?: { w: number; h: number };
 }
 
 export const DEFAULT_ENHANCEMENTS: ImageEnhancements = {
@@ -71,7 +73,9 @@ export type ColorMode = 'color' | 'grayscale' | 'blackAndWhite';
 export type PrintSides = 'single' | 'double';
 export type DuplexBinding = 'longEdge' | 'shortEdge';
 export type ScalingMode = 'actual' | 'fit' | 'custom';
-export type PagesPerSheet = 1 | 2 | 4;
+export type PagesPerSheet = 1 | 2 | 4 | 6 | 9 | 16;
+export type PlacementPosition = 'tl' | 'tc' | 'tr' | 'ml' | 'mc' | 'mr' | 'bl' | 'bc' | 'br';
+export type CropPreset = 'free' | 'square' | 'portrait' | 'landscape' | 'a4' | 'custom';
 
 export interface PrintSettings {
   paperSize: PaperSize;
@@ -85,6 +89,8 @@ export interface PrintSettings {
   customPageRange: string;
   scaling: ScalingMode;
   customScalePercent: number;
+  scalingPercent: number;    // 50-150, default 100 (for Copies tab slider)
+  placement: PlacementPosition; // 3x3 grid placement
   colorMode: ColorMode;
   pagesPerSheet: PagesPerSheet;
   margins: 'none' | 'minimal' | 'normal' | 'wide';
@@ -103,6 +109,8 @@ export const DEFAULT_PRINT_SETTINGS: PrintSettings = {
   customPageRange: '',
   scaling: 'fit',
   customScalePercent: 100,
+  scalingPercent: 100,
+  placement: 'mc',
   colorMode: 'grayscale',
   pagesPerSheet: 1,
   margins: 'normal',
@@ -176,6 +184,11 @@ export interface UploadSettings {
 export interface EditingSettings {
   manualCrop: boolean;
   autoCrop: boolean;
+  squareCrop: boolean;
+  portraitCrop: boolean;
+  landscapeCrop: boolean;
+  a4Crop: boolean;
+  customCrop: boolean;
   rotation: boolean;
   resize: boolean;
   scaling: boolean;
@@ -201,6 +214,7 @@ export interface PrintSettingsVisibility {
   duplexBinding: boolean;
   pageRange: boolean;
   scaling: boolean;
+  placement: boolean;
   colorMode: boolean;
   pagesPerSheet: boolean;
   margins: boolean;
@@ -232,6 +246,12 @@ export interface DefaultSettings {
   defaultEnhancementPreset: 'none' | 'light' | 'balanced' | 'strong';
 }
 
+export interface NavigationSettings {
+  showEdit: boolean;
+  showCopies: boolean;
+  showConnect: boolean;
+}
+
 export interface AppSettings {
   homeScreen: HomeScreenSettings;
   upload: UploadSettings;
@@ -240,6 +260,7 @@ export interface AppSettings {
   printerSettingsVisibility: PrinterSettingsVisibility;
   appearance: AppearanceSettings;
   defaults: DefaultSettings;
+  navigation: NavigationSettings;
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -262,6 +283,11 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   editing: {
     manualCrop: true,
     autoCrop: true,
+    squareCrop: true,
+    portraitCrop: true,
+    landscapeCrop: true,
+    a4Crop: true,
+    customCrop: true,
     rotation: true,
     resize: true,
     scaling: true,
@@ -286,6 +312,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     duplexBinding: true,
     pageRange: true,
     scaling: true,
+    placement: true,
     colorMode: true,
     pagesPerSheet: true,
     margins: true,
@@ -313,6 +340,11 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     printSides: 'single',
     defaultEnhancementPreset: 'none',
   },
+  navigation: {
+    showEdit: true,
+    showCopies: true,
+    showConnect: true,
+  },
 };
 
-export type AppPage = 'home' | 'upload' | 'enhance' | 'print-settings' | 'printer' | 'print-preview' | 'settings';
+export type AppPage = 'home' | 'edit' | 'copies' | 'connect' | 'print' | 'settings';

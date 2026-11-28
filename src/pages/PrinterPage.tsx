@@ -48,7 +48,7 @@ const SYSTEM_PRINT_OPTION: PrinterInfo = {
     supportsDuplex: true,
     supportedPaperSizes: ['A4', 'A3', 'A5', 'Legal', 'Letter', 'Custom'],
     maxCopies: 99,
-    supportedPagesPerSheet: [1, 2, 4],
+    supportedPagesPerSheet: [1, 2, 4, 6, 9, 16],
     supportedLanguages: ['OS Print Framework (PDF)'],
   },
 };
@@ -113,7 +113,7 @@ export default function PrinterPage() {
         supportsDuplex: null,
         supportedPaperSizes: [],
         maxCopies: 99,
-        supportedPagesPerSheet: [1, 2, 4],
+        supportedPagesPerSheet: [1, 2, 4, 6, 9, 16],
         supportedLanguages: ['Unverified in WebUSB'],
       },
     };
@@ -444,14 +444,14 @@ export default function PrinterPage() {
           </div>
         )}
 
-        {/* Go to Print Preview */}
+        {/* Go to Print */}
         {connectedPrinter && (
           <button
-            onClick={() => navigate('/print-preview')}
+            onClick={() => navigate('/print')}
             className="btn-primary w-full flex items-center justify-center gap-2 py-4"
           >
             <Printer size={18} />
-            Go to Print Preview
+            Go to Print
           </button>
         )}
       </div>

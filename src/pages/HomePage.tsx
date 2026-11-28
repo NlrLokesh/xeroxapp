@@ -1,79 +1,143 @@
-import React from 'react';
+import React, { useCallback, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useDropzone } from 'react-dropzone';
 import {
-  Upload, Sliders, FileText, Printer, Scan,
-  ChevronLeft, ChevronRight, Settings,
-  FileX, Wifi, WifiOff, Clock
+  Upload, Camera, FolderOpen, FilePlus, ArrowUp, ArrowDown,
+  X, Image, Layers, AlertCircle, Download, Scan, Settings,
+  Clock, Wifi, WifiOff, ChevronDown, ChevronRight, Sliders
 } from 'lucide-react';
 import { useSettings } from '../contexts/SettingsContext';
 import { useDocument } from '../contexts/DocumentContext';
-import DocumentPreview from '../components/preview/DocumentPreview';
 import { cn, formatFileSize } from '../utils/helpers';
+import { mergeDocumentsToPdf } from '../utils/pdfUtils';
 
 export default function HomePage() {
   const navigate = useNavigate();
   const { settings } = useSettings();
-  const {
-    pages,
-    currentPageIndex,
-    connectedPrinter,
-    recentDocuments,
-    setCurrentPageIndex,
-    loadRecentDoc,
-  } = useDocument();
-  const { homeScreen, printerSettingsVisibility } = settings;
+  const { pages, addFiles, removePage, movePage, connectedPrinter, recentDocuments, loadRecentDoc } = useDocument();
+  const { upload, homeScreen, printerSettingsVisibility } = settings;
 
-  const hasDocument = pages.length > 0;
-  const currentPage = pages[currentPageIndex];
+  const [loading, setLoading] = useState(false);
+  const [merging, setMerging] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  const [draggingIndex, setDraggingIndex] = useState<number | null>(null);
+  const [showRecent, setShowRecent] = useState(false);
 
-  const workflowSteps = [
-    {
-      key: 'upload',
-      icon: Upload,
-      label: 'Upload',
-      desc: 'Add documents',
-      path: '/upload',
-      show: homeScreen.showUploadButton,
-      color: 'from-blue-500 to-cyan-500',
-      active: true,
-    },
-    {
-      key: 'enhance',
-      icon: Sliders,
-      label: 'Enhance',
-      desc: 'Crop & improve',
-      path: '/enhance',
-      show: homeScreen.showCropEnhanceButton,
-      color: 'from-purple-500 to-pink-500',
-      active: hasDocument,
-    },
-    {
-      key: 'settings',
-      icon: FileText,
-      label: 'Print Setup',
-      desc: 'Paper & copies',
-      path: '/print-settings',
-      show: homeScreen.showPrintSettings,
-      color: 'from-orange-500 to-yellow-500',
-      active: hasDocument,
-    },
-    {
-      key: 'printer',
-      icon: Printer,
-      label: 'Connect',
-      desc: 'USB & Print',
-      path: '/printer',
-      show: homeScreen.showPrinterConnection,
-      color: 'from-green-500 to-emerald-500',
-      active: true,
-    },
-  ].filter(s => s.show);
+  const acceptedFormats: Record<string, string[]> = {
+    'image/jpeg': ['.jpg', '.jpeg'],
+    'image/png': ['.png'],
+    'image/webp': ['.webp'],
+  };
+  if (upload.enablePdfUpload) {
+    acceptedFormats['application/pdf'] = ['.pdf'];
+  }
+
+  const handleFiles = useCallback(async (files: File[]) => {
+    if (!files.length) return;
+    setErrorMsg(null);
+    setLoading(true);
+    try {
+      const limited = !upload.enableMultipleImageUpload ? files.slice(0, 1) : files;
+      await addFiles(limited);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to process selected file.');
+    } finally {
+      setLoading(false);
+    }
+  }, [addFiles, upload.enableMultipleImageUpload]);
+
+  const onDrop = useCallback(async (acceptedFiles: File[]) => {
+    await handleFiles(acceptedFiles);
+  }, [handleFiles]);
+
+  const { getRootProps, getInputProps, isDragActive } = useDropzone({
+    onDrop,
+    accept: acceptedFormats,
+    multiple: upload.enableMultipleImageUpload || upload.enablePdfUpload,
+  });
+
+  const openCamera = () => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.capture = 'environment';
+    input.onchange = async (e) => {
+      const files = (e.target as HTMLInputElement).files;
+      if (files?.length) await handleFiles(Array.from(files));
+    };
+    input.click();
+  };
+
+  const openGallery = () => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/jpeg,image/png,image/webp,image/*';
+    input.multiple = upload.enableMultipleImageUpload;
+    input.onchange = async (e) => {
+      const files = (e.target as HTMLInputElement).files;
+      if (files?.length) await handleFiles(Array.from(files));
+    };
+    input.click();
+  };
+
+  const openFiles = () => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    const accepts = ['image/jpeg', 'image/png', 'image/webp'];
+    if (upload.enablePdfUpload) accepts.push('application/pdf');
+    input.accept = accepts.join(',');
+    input.multiple = upload.enableMultipleImageUpload || upload.enablePdfUpload;
+    input.onchange = async (e) => {
+      const files = (e.target as HTMLInputElement).files;
+      if (files?.length) await handleFiles(Array.from(files));
+    };
+    input.click();
+  };
+
+  const handleMergeDownload = async () => {
+    setMerging(true);
+    try {
+      const pdfBytes = await mergeDocumentsToPdf(pages);
+      const blob = new Blob([pdfBytes.buffer as ArrayBuffer], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'merged-document.pdf';
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      setErrorMsg('Failed to merge documents.');
+    } finally {
+      setMerging(false);
+    }
+  };
+
+  const handleDragStart = (index: number) => setDraggingIndex(index);
+  const handleDragOver = (e: React.DragEvent, index: number) => {
+    e.preventDefault();
+    setDragOverIndex(index);
+  };
+  const handleDrop = (e: React.DragEvent, index: number) => {
+    e.preventDefault();
+    if (draggingIndex !== null && draggingIndex !== index) {
+      movePage(draggingIndex, index);
+    }
+    setDraggingIndex(null);
+    setDragOverIndex(null);
+  };
+  const handleDragEnd = () => {
+    setDraggingIndex(null);
+    setDragOverIndex(null);
+  };
+
+  const hasPages = pages.length > 0;
 
   return (
-    <div className="page-container pb-24 min-h-screen">
+    <div className="page-container pb-28 min-h-screen">
       <div className="max-w-4xl mx-auto">
         {/* Header */}
-        <div className="px-4 pt-5 pb-2 flex items-center justify-between safe-top">
+        <div className="px-4 pt-5 pb-4 flex items-center justify-between safe-top">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center shadow-glow-sm">
               <Scan size={22} className="text-white" />
@@ -83,11 +147,10 @@ export default function HomePage() {
               <p className="text-[10px] text-slate-500 leading-none">Smart Print Studio</p>
             </div>
           </div>
-
           <div className="flex items-center gap-2">
             {printerSettingsVisibility.connectionStatus && (
               <button
-                onClick={() => navigate('/printer')}
+                onClick={() => navigate('/connect')}
                 className={cn(
                   'flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors',
                   connectedPrinter?.status === 'ready'
@@ -98,7 +161,7 @@ export default function HomePage() {
                 )}
               >
                 {connectedPrinter?.status === 'ready' ? <Wifi size={12} /> : <WifiOff size={12} />}
-                <span className="max-w-[110px] truncate">
+                <span className="max-w-[90px] truncate">
                   {connectedPrinter ? connectedPrinter.name : 'No printer'}
                 </span>
               </button>
@@ -107,170 +170,225 @@ export default function HomePage() {
               onClick={() => navigate('/settings')}
               className="btn-icon w-9 h-9"
               aria-label="Open App Settings"
-              title="App Settings"
             >
               <Settings size={18} />
             </button>
           </div>
         </div>
 
-        {/* Document Preview */}
-        {homeScreen.showDocumentPreview && (
-          <div className="mx-4 mt-3 mb-4">
-            {hasDocument ? (
-              <DocumentPreview />
-            ) : (
-              <EmptyPreview
-                showUploadButton={homeScreen.showUploadButton}
-                onUpload={() => navigate('/upload')}
-              />
-            )}
-          </div>
-        )}
-
-        {/* Recent Documents */}
-        {homeScreen.showRecentDocuments && recentDocuments.length > 0 && (
-          <div className="px-4 mb-4">
-            <div className="flex items-center gap-1.5 mb-2">
-              <Clock size={13} className="text-slate-500" />
-              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Recent Documents</p>
+        <div className="px-4 space-y-4">
+          {/* Error */}
+          {errorMsg && (
+            <div className="glass-card p-3 flex items-center gap-2 border-red-500/20 bg-red-500/5 text-xs text-red-400">
+              <AlertCircle size={14} className="flex-shrink-0" />
+              <span className="flex-1">{errorMsg}</span>
+              <button onClick={() => setErrorMsg(null)}><X size={14} /></button>
             </div>
-            <div className="flex gap-2.5 overflow-x-auto scrollbar-hide pb-1">
-              {recentDocuments.map(doc => (
-                <button
-                  key={doc.id}
-                  onClick={() => loadRecentDoc(doc)}
-                  className="glass-card p-2.5 flex items-center gap-2.5 flex-shrink-0 min-w-[180px] max-w-[220px] hover:border-cyan-500/30 transition-all text-left"
-                >
-                  <img
-                    src={doc.thumbnailDataUrl}
-                    alt={doc.name}
-                    className="w-10 h-12 rounded-lg object-cover bg-white/5 flex-shrink-0"
-                  />
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-white truncate">{doc.name}</p>
-                    <p className="text-[11px] text-slate-500">
-                      {doc.pageCount} pg{doc.pageCount !== 1 ? 's' : ''} · {formatFileSize(doc.sizeBytes)}
+          )}
+
+          {/* Upload Zone */}
+          {homeScreen.showUploadButton && (
+            <div
+              {...getRootProps()}
+              className={cn(
+                'glass-card rounded-2xl border-2 border-dashed p-8 text-center cursor-pointer transition-all duration-200',
+                isDragActive
+                  ? 'border-cyan-500/60 bg-cyan-500/5 scale-[1.01]'
+                  : 'border-white/10 hover:border-cyan-500/30 hover:bg-white/3'
+              )}
+            >
+              <input {...getInputProps()} />
+              {loading ? (
+                <div className="flex flex-col items-center gap-3">
+                  <div className="spinner" />
+                  <p className="text-sm text-slate-400">Processing files…</p>
+                </div>
+              ) : (
+                <div className="flex flex-col items-center gap-3">
+                  <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-cyan-500/20 to-blue-600/20 border border-cyan-500/20 flex items-center justify-center">
+                    <Upload size={30} className="text-cyan-400" />
+                  </div>
+                  <div>
+                    <p className="font-semibold text-white text-base">
+                      {isDragActive ? 'Drop files here' : 'Upload Documents'}
+                    </p>
+                    <p className="text-xs text-slate-500 mt-1">
+                      JPG, PNG, WebP{upload.enablePdfUpload ? ', PDF' : ''} · Drag & drop or tap
                     </p>
                   </div>
-                </button>
-              ))}
+                </div>
+              )}
             </div>
-          </div>
-        )}
+          )}
 
-        {/* Workflow Steps */}
-        {workflowSteps.length > 0 && (
-          <div className="px-4 mb-4">
-            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-3">Workflow</p>
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-              {workflowSteps.map((step) => {
-                const Icon = step.icon;
-                return (
+          {/* Quick Action Buttons */}
+          <div className={cn(
+            'grid gap-2',
+            [upload.enableCameraCapture, true, upload.enableFileManager].filter(Boolean).length === 3
+              ? 'grid-cols-3'
+              : [upload.enableCameraCapture, true, upload.enableFileManager].filter(Boolean).length === 2
+                ? 'grid-cols-2'
+                : 'grid-cols-1'
+          )}>
+            {upload.enableCameraCapture && (
+              <QuickActionBtn icon={Camera} label="Camera" onClick={openCamera} color="from-pink-500 to-rose-500" />
+            )}
+            <QuickActionBtn icon={Image} label="Gallery" onClick={openGallery} color="from-purple-500 to-indigo-500" />
+            {upload.enableFileManager && (
+              <QuickActionBtn icon={FolderOpen} label="Files" onClick={openFiles} color="from-blue-500 to-cyan-500" />
+            )}
+          </div>
+
+          {/* Page list */}
+          {hasPages && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5">
+                  <Layers size={13} className="text-cyan-400" />
+                  <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
+                    {pages.length} Page{pages.length !== 1 ? 's' : ''}
+                  </p>
+                </div>
+                <div className="flex gap-3">
+                  {upload.enableDocumentMerging && pages.length > 1 && (
+                    <button
+                      onClick={handleMergeDownload}
+                      disabled={merging}
+                      className="flex items-center gap-1 text-xs text-cyan-400 hover:text-cyan-300 disabled:opacity-50"
+                    >
+                      <Download size={12} />
+                      {merging ? 'Merging…' : 'Save PDF'}
+                    </button>
+                  )}
                   <button
-                    key={step.key}
-                    onClick={() => navigate(step.path)}
-                    className={cn(
-                      'glass-card compact-pad p-4 text-left transition-all duration-200 active:scale-95',
-                      step.active
-                        ? 'hover:border-white/20 hover:bg-white/8'
-                        : 'opacity-50 cursor-not-allowed'
-                    )}
-                    disabled={!step.active}
+                    onClick={openFiles}
+                    className="flex items-center gap-1 text-xs text-slate-400 hover:text-slate-200"
                   >
-                    <div className={cn(
-                      'w-10 h-10 rounded-xl bg-gradient-to-br flex items-center justify-center mb-3 shadow-glow-sm',
-                      step.color
-                    )}>
-                      <Icon size={20} className="text-white" />
-                    </div>
-                    <p className="font-semibold text-white text-sm">{step.label}</p>
-                    <p className="text-xs text-slate-500 mt-0.5">{step.desc}</p>
+                    <FilePlus size={12} />
+                    Add more
                   </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
+                </div>
+              </div>
 
-        {/* Page Info Bar */}
-        {hasDocument && (
-          <div className="mx-4 mb-4 glass-card p-3 flex items-center justify-between">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-cyan-500/15 flex items-center justify-center flex-shrink-0">
-                <FileText size={16} className="text-cyan-400" />
+              <div className="space-y-1.5 max-h-64 overflow-y-auto scrollbar-hide">
+                {pages.map((page, index) => (
+                  <div
+                    key={page.id}
+                    draggable
+                    onDragStart={() => handleDragStart(index)}
+                    onDragOver={(e) => handleDragOver(e, index)}
+                    onDrop={(e) => handleDrop(e, index)}
+                    onDragEnd={handleDragEnd}
+                    className={cn(
+                      'glass-card p-2.5 flex items-center gap-3 transition-all duration-150 cursor-grab active:cursor-grabbing',
+                      dragOverIndex === index && draggingIndex !== index && 'border-cyan-500/40 bg-cyan-500/5',
+                      draggingIndex === index && 'opacity-50'
+                    )}
+                  >
+                    <img
+                      src={page.dataUrl}
+                      alt={page.fileName}
+                      className="w-10 h-12 rounded-lg object-cover bg-white/5 flex-shrink-0"
+                      style={{ transform: `rotate(${page.rotation || 0}deg)` }}
+                    />
+                    <div className="flex-1 min-w-0">
+                      <p className="text-xs font-semibold text-white truncate">{page.fileName}</p>
+                      <p className="text-[11px] text-slate-500">
+                        {page.type === 'pdf' ? 'PDF' : 'Image'} · {formatFileSize(page.fileSize)}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1 flex-shrink-0">
+                      <button
+                        onClick={() => movePage(index, Math.max(0, index - 1))}
+                        disabled={index === 0}
+                        className="btn-icon w-7 h-7 disabled:opacity-20"
+                      >
+                        <ArrowUp size={13} />
+                      </button>
+                      <button
+                        onClick={() => movePage(index, Math.min(pages.length - 1, index + 1))}
+                        disabled={index === pages.length - 1}
+                        className="btn-icon w-7 h-7 disabled:opacity-20"
+                      >
+                        <ArrowDown size={13} />
+                      </button>
+                      <button
+                        onClick={() => removePage(page.id)}
+                        className="btn-icon w-7 h-7 text-red-400/60 hover:text-red-400"
+                      >
+                        <X size={13} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
               </div>
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-white">{pages.length} page{pages.length !== 1 ? 's' : ''}</p>
-                <p className="text-xs text-slate-500 truncate">
-                  {currentPage?.fileName || 'Document'}
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-1 flex-shrink-0">
+
+              {/* Continue to Edit */}
               <button
-                onClick={() => setCurrentPageIndex(Math.max(0, currentPageIndex - 1))}
-                disabled={currentPageIndex === 0}
-                className="btn-icon w-8 h-8 disabled:opacity-30"
+                onClick={() => navigate('/edit')}
+                className="w-full py-3.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-glow-sm active:scale-95 transition-all"
               >
-                <ChevronLeft size={16} />
-              </button>
-              <span className="text-xs text-slate-400 min-w-[36px] text-center">
-                {currentPageIndex + 1}/{pages.length}
-              </span>
-              <button
-                onClick={() => setCurrentPageIndex(Math.min(pages.length - 1, currentPageIndex + 1))}
-                disabled={currentPageIndex === pages.length - 1}
-                className="btn-icon w-8 h-8 disabled:opacity-30"
-              >
+                <Sliders size={16} />
+                Continue to Edit
                 <ChevronRight size={16} />
               </button>
             </div>
-          </div>
-        )}
+          )}
 
-        {/* Print Button */}
-        {homeScreen.showQuickPrintButton && (
-          <div className="px-4">
-            <button
-              onClick={() => navigate(hasDocument ? '/print-preview' : '/upload')}
-              className={cn(
-                'w-full py-4 rounded-2xl font-bold text-lg flex items-center justify-center gap-3 transition-all duration-200 active:scale-95',
-                hasDocument
-                  ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-glow-cyan'
-                  : 'bg-white/5 border border-white/10 text-slate-400'
+          {/* Recent Documents */}
+          {homeScreen.showRecentDocuments && recentDocuments.length > 0 && (
+            <div>
+              <button
+                onClick={() => setShowRecent(r => !r)}
+                className="flex items-center gap-1.5 mb-2 w-full text-left"
+              >
+                <Clock size={13} className="text-slate-500" />
+                <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider flex-1">Recent Documents</p>
+                <ChevronDown size={14} className={cn('text-slate-500 transition-transform', showRecent && 'rotate-180')} />
+              </button>
+              {showRecent && (
+                <div className="flex gap-2.5 overflow-x-auto scrollbar-hide pb-1">
+                  {recentDocuments.map(doc => (
+                    <button
+                      key={doc.id}
+                      onClick={() => loadRecentDoc(doc)}
+                      className="glass-card p-2.5 flex items-center gap-2.5 flex-shrink-0 min-w-[180px] max-w-[220px] hover:border-cyan-500/30 transition-all text-left"
+                    >
+                      <img
+                        src={doc.thumbnailDataUrl}
+                        alt={doc.name}
+                        className="w-10 h-12 rounded-lg object-cover bg-white/5 flex-shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-white truncate">{doc.name}</p>
+                        <p className="text-[11px] text-slate-500">
+                          {doc.pageCount} pg{doc.pageCount !== 1 ? 's' : ''} · {formatFileSize(doc.sizeBytes)}
+                        </p>
+                      </div>
+                    </button>
+                  ))}
+                </div>
               )}
-            >
-              <Printer size={22} />
-              {hasDocument ? 'Print Document' : 'Upload to Print'}
-            </button>
-          </div>
-        )}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
 }
 
-function EmptyPreview({ showUploadButton, onUpload }: { showUploadButton: boolean; onUpload: () => void }) {
+function QuickActionBtn({ icon: Icon, label, onClick, color }: {
+  icon: React.ElementType; label: string; onClick: () => void; color: string;
+}) {
   return (
-    <div
-      className={cn(
-        'glass-card rounded-2xl flex flex-col items-center justify-center py-12 px-6 border-dashed border-2 border-white/10 transition-all duration-300',
-        showUploadButton && 'cursor-pointer hover:border-cyan-500/30 hover:bg-white/5'
-      )}
-      onClick={showUploadButton ? onUpload : undefined}
+    <button
+      onClick={onClick}
+      className="glass-card p-3 flex flex-col items-center gap-2 hover:border-white/20 active:scale-95 transition-all"
     >
-      <div className="w-20 h-20 rounded-2xl bg-gradient-to-br from-cyan-500/20 to-blue-600/20 border border-cyan-500/20 flex items-center justify-center mb-4">
-        <FileX size={36} className="text-cyan-400/60" />
+      <div className={cn('w-9 h-9 rounded-xl bg-gradient-to-br flex items-center justify-center', color)}>
+        <Icon size={18} className="text-white" />
       </div>
-      <p className="text-white font-semibold text-lg mb-1">No document</p>
-      <p className="text-slate-500 text-sm text-center mb-5">Upload a photo or PDF to get started</p>
-      {showUploadButton && (
-        <div className="flex items-center gap-2 bg-gradient-to-r from-cyan-500 to-blue-600 text-white px-6 py-3 rounded-xl font-semibold text-sm shadow-glow-sm">
-          <Upload size={16} />
-          Upload Documents
-        </div>
-      )}
-    </div>
+      <span className="text-[11px] text-slate-400 font-medium">{label}</span>
+    </button>
   );
 }

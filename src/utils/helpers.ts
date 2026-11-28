@@ -1,5 +1,6 @@
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
+import type { PagesPerSheet, PlacementPosition } from '../types';
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -40,3 +41,47 @@ export const PAPER_SIZES_MM: Record<string, { width: number; height: number }> =
   Legal: { width: 216, height: 356 },
   Letter: { width: 216, height: 279 },
 };
+
+/**
+ * Computes consistent (cols, rows) grid dimensions for N-up sheets across previews and PDF generation.
+ */
+export function getNUpGrid(perSheet: PagesPerSheet, isLandscape: boolean): { cols: number; rows: number } {
+  switch (perSheet) {
+    case 2:
+      return isLandscape ? { cols: 2, rows: 1 } : { cols: 1, rows: 2 };
+    case 4:
+      return { cols: 2, rows: 2 };
+    case 6:
+      return isLandscape ? { cols: 3, rows: 2 } : { cols: 2, rows: 3 };
+    case 9:
+      return { cols: 3, rows: 3 };
+    case 16:
+      return { cols: 4, rows: 4 };
+    default:
+      return { cols: 1, rows: 1 };
+  }
+}
+
+/**
+ * Maps a 3x3 PlacementPosition ('tl'..'br') to normalized [0..1] flex alignments and transform origin.
+ */
+export function getPlacementAlign(pos: PlacementPosition = 'mc'): {
+  justifyContent: 'flex-start' | 'center' | 'flex-end';
+  alignItems: 'flex-start' | 'center' | 'flex-end';
+  originX: string;
+  originY: string;
+  xFactor: number;
+  yFactor: number;
+} {
+  const v = pos[0] || 'm';
+  const h = pos[1] || 'c';
+
+  const justifyContent = h === 'l' ? 'flex-start' : h === 'r' ? 'flex-end' : 'center';
+  const alignItems = v === 't' ? 'flex-start' : v === 'b' ? 'flex-end' : 'center';
+  const originX = h === 'l' ? '0%' : h === 'r' ? '100%' : '50%';
+  const originY = v === 't' ? '0%' : v === 'b' ? '100%' : '50%';
+  const xFactor = h === 'l' ? 0 : h === 'r' ? 1 : 0.5;
+  const yFactor = v === 't' ? 0 : v === 'b' ? 1 : 0.5;
+
+  return { justifyContent, alignItems, originX, originY, xFactor, yFactor };
+}

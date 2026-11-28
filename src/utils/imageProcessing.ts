@@ -1,4 +1,68 @@
-import { CropCorners, DEFAULT_ENHANCEMENTS, ImageEnhancements } from '../types';
+import { CropCorners, CropPreset, DEFAULT_ENHANCEMENTS, ImageEnhancements } from '../types';
+
+/**
+ * Computes centered normalized 4-corner crop coordinates for a given preset and image dimensions.
+ */
+export function cornersForPreset(
+  preset: CropPreset,
+  imgW: number,
+  imgH: number,
+  customRatio?: { w: number; h: number }
+): CropCorners {
+  if (preset === 'free' || imgW <= 0 || imgH <= 0) {
+    return [
+      { x: 0.05, y: 0.05 },
+      { x: 0.95, y: 0.05 },
+      { x: 0.95, y: 0.95 },
+      { x: 0.05, y: 0.95 },
+    ];
+  }
+
+  let targetRatio = 1;
+  switch (preset) {
+    case 'square':
+      targetRatio = 1;
+      break;
+    case 'portrait':
+      targetRatio = 3 / 4;
+      break;
+    case 'landscape':
+      targetRatio = 4 / 3;
+      break;
+    case 'a4':
+      targetRatio = 210 / 297;
+      break;
+    case 'custom': {
+      const rw = Math.max(0.1, customRatio?.w || 1);
+      const rh = Math.max(0.1, customRatio?.h || 1);
+      targetRatio = rw / rh;
+      break;
+    }
+  }
+
+  // Normalized crop fractions such that (normW * imgW) / (normH * imgH) === targetRatio
+  const imgAspect = imgW / imgH;
+  const maxFill = 0.9;
+  let normW = maxFill;
+  let normH = (normW * imgAspect) / targetRatio;
+
+  if (normH > maxFill) {
+    normH = maxFill;
+    normW = (normH * targetRatio) / imgAspect;
+  }
+
+  const left = Math.max(0, (1 - normW) / 2);
+  const top = Math.max(0, (1 - normH) / 2);
+  const right = Math.min(1, left + normW);
+  const bottom = Math.min(1, top + normH);
+
+  return [
+    { x: left, y: top },
+    { x: right, y: top },
+    { x: right, y: bottom },
+    { x: left, y: bottom },
+  ];
+}
 
 export function isDefaultEnhancements(e: ImageEnhancements): boolean {
   return (
@@ -187,7 +251,7 @@ export async function applyEnhancements(
         // Grayscale / Black & White
         if (enhancements.grayscale || enhancements.blackAndWhite) {
           const gray = 0.299 * r + 0.587 * g + 0.114 * b;
-          r = g = b = enhancements.blackAndWhite ? (gray > 135 ? 255 : 0) : clamp(gray);
+          r = g = b = clamp(gray);
         }
 
         data[i] = r;
@@ -195,10 +259,17 @@ export async function applyEnhancements(
         data[i + 2] = b;
       }
 
+      if (enhancements.blackAndWhite) {
+        applyAdaptiveBlackAndWhite(data, targetW, targetH);
+      }
+
       ctx.putImageData(imageData, 0, 0);
 
       if (sharpness > 0) {
         applySharpness(ctx, targetW, targetH, sharpness / 100);
+      } else if (enhancements.blackAndWhite) {
+        // Light crisp edge pass to preserve sharp text edges after adaptive B&W
+        applySharpness(ctx, targetW, targetH, 0.25);
       }
 
       resolve(canvas.toDataURL('image/jpeg', 0.94));
@@ -416,6 +487,51 @@ export async function detectDocumentBounds(dataUrl: string): Promise<CropCorners
 
 function clamp(value: number): number {
   return Math.min(255, Math.max(0, Math.round(value)));
+}
+
+/**
+ * Adaptive local thresholding (integral-image Bradley-style) optimized for Xerox document B&W:
+ * keeps uneven/shadowed backgrounds clean white while preserving thin faded ink and sharp edges.
+ */
+function applyAdaptiveBlackAndWhite(data: Uint8ClampedArray, w: number, h: number) {
+  const n = w * h;
+  const integral = new Float64Array(n);
+
+  for (let y = 0; y < h; y++) {
+    let rowSum = 0;
+    for (let x = 0; x < w; x++) {
+      const idx = y * w + x;
+      rowSum += data[idx * 4];
+      integral[idx] = rowSum + (y > 0 ? integral[(y - 1) * w + x] : 0);
+    }
+  }
+
+  const radius = Math.max(8, Math.min(32, Math.round(Math.min(w, h) * 0.025)));
+
+  for (let y = 0; y < h; y++) {
+    const y1 = Math.max(0, y - radius);
+    const y2 = Math.min(h - 1, y + radius);
+    for (let x = 0; x < w; x++) {
+      const x1 = Math.max(0, x - radius);
+      const x2 = Math.min(w - 1, x + radius);
+
+      const count = (x2 - x1 + 1) * (y2 - y1 + 1);
+      const a = y1 > 0 && x1 > 0 ? integral[(y1 - 1) * w + (x1 - 1)] : 0;
+      const b = y1 > 0 ? integral[(y1 - 1) * w + x2] : 0;
+      const c = x1 > 0 ? integral[y2 * w + (x1 - 1)] : 0;
+      const d = integral[y2 * w + x2];
+      const localMean = (d - b - c + a) / count;
+
+      const idx = (y * w + x) * 4;
+      const lum = data[idx];
+      // Dark ink relative to neighborhood OR solid dark fill, while clean paper stays white
+      const isInk = (lum < localMean * 0.88 && lum < 215) || lum < 95;
+      const val = isInk ? 0 : 255;
+      data[idx] = val;
+      data[idx + 1] = val;
+      data[idx + 2] = val;
+    }
+  }
 }
 
 function applyNoiseReduction(ctx: CanvasRenderingContext2D, w: number, h: number, strength: number) {

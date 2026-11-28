@@ -1,6 +1,6 @@
 import React from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { Home, Upload, Sliders, Printer, Settings } from 'lucide-react';
+import { Home, Sliders, Copy, Plug, Printer } from 'lucide-react';
 import { useSettings } from '../../contexts/SettingsContext';
 import { cn } from '../../utils/helpers';
 
@@ -9,17 +9,17 @@ export default function BottomNav() {
   const location = useLocation();
   const { settings } = useSettings();
   const { showLabels } = settings.appearance;
-  const { homeScreen } = settings;
+  const { navigation } = settings;
 
-  // Hide on print preview page (fullscreen)
+  // Hide on fullscreen print/settings
   if (location.pathname === '/print-preview') return null;
 
   const navItems = [
     { path: '/', icon: Home, label: 'Home', show: true },
-    { path: '/upload', icon: Upload, label: 'Upload', show: true },
-    { path: '/enhance', icon: Sliders, label: 'Enhance', show: homeScreen.showCropEnhanceButton },
-    { path: '/printer', icon: Printer, label: 'Printer', show: homeScreen.showPrinterConnection },
-    { path: '/settings', icon: Settings, label: 'Settings', show: true },
+    { path: '/edit', icon: Sliders, label: 'Edit', show: navigation.showEdit },
+    { path: '/copies', icon: Copy, label: 'Copies', show: navigation.showCopies },
+    { path: '/connect', icon: Plug, label: 'Connect', show: navigation.showConnect },
+    { path: '/print', icon: Printer, label: 'Print', show: true },
   ].filter(item => item.show);
 
   return (

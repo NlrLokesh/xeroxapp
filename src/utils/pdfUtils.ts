@@ -2,7 +2,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { PDFDocument, degrees } from 'pdf-lib';
 import { DocumentPage, PrintSettings } from '../types';
-import { PAPER_SIZES_MM } from './helpers';
+import { getNUpGrid, getPlacementAlign, PAPER_SIZES_MM } from './helpers';
 
 // Configure local worker so PDF rendering works 100% offline
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -196,9 +196,10 @@ export async function generatePrintPdf(
   }
 
   const perSheet = printSettings.pagesPerSheet || 1;
-  const cols = perSheet === 4 ? 2 : perSheet === 2 ? (isLandscape ? 2 : 1) : 1;
-  const rows = perSheet === 4 ? 2 : perSheet === 2 ? (isLandscape ? 1 : 2) : 1;
+  const { cols, rows } = getNUpGrid(perSheet, isLandscape);
   const gapPt = perSheet > 1 ? 8 : 0;
+  const align = getPlacementAlign(printSettings.placement ?? 'mc');
+  const scalePct = Math.max(0.5, Math.min(1.5, (printSettings.scalingPercent ?? 100) / 100));
 
   const usableW = Math.max(20, pageW - marginPt * 2);
   const usableH = Math.max(20, pageH - marginPt * 2);
@@ -230,8 +231,10 @@ export async function generatePrintPdf(
             drawH = cellH;
             drawW = drawH * imgAspect;
           }
+          drawW *= scalePct;
+          drawH *= scalePct;
         } else {
-          // Fit within cell first
+          // Fit within cell first, then apply scalingPercent (50%..150%) & legacy customScalePercent
           if (imgAspect > cellAspect) {
             drawW = cellW;
             drawH = cellW / imgAspect;
@@ -239,15 +242,16 @@ export async function generatePrintPdf(
             drawH = cellH;
             drawW = cellH * imgAspect;
           }
-          if (printSettings.scaling === 'custom') {
-            const pct = (printSettings.customScalePercent || 100) / 100;
-            drawW = Math.min(cellW, drawW * pct);
-            drawH = Math.min(cellH, drawH * pct);
-          }
+          const customFactor = printSettings.scaling === 'custom'
+            ? (printSettings.customScalePercent || 100) / 100
+            : 1;
+          drawW = Math.min(usableW, drawW * customFactor * scalePct);
+          drawH = Math.min(usableH, drawH * customFactor * scalePct);
         }
 
-        const x = cellX + (cellW - drawW) / 2;
-        const y = cellY + (cellH - drawH) / 2;
+        // In pdf-lib coordinates, Y=0 is bottom so top aligns at yFactor=0 -> cellY + (cellH - drawH)
+        const x = cellX + (cellW - drawW) * align.xFactor;
+        const y = cellY + (cellH - drawH) * (1 - align.yFactor);
 
         sheetPage.drawImage(item.embedded, {
           x,

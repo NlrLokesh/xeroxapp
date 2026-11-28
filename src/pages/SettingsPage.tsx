@@ -68,20 +68,15 @@ export default function SettingsPage() {
         {/* Category A: Home Screen */}
         <SettingsCategory
           title="Home Screen Visibility"
-          subtitle="Choose what appears on the home page"
+          subtitle="Choose what appears on the Home upload tab"
           expanded={expandedCategories.has('homeScreen')}
           onToggle={() => toggleCategory('homeScreen')}
           onEnableAll={() => enableAll('homeScreen')}
           onDisableAll={() => disableAll('homeScreen')}
           onReset={() => resetCategory('homeScreen')}
         >
-          <ToggleRow label="Document Preview" desc="Show large document viewer" value={settings.homeScreen.showDocumentPreview} onChange={v => updateNestedSettings('homeScreen', { showDocumentPreview: v })} />
-          <ToggleRow label="Recent Documents" desc="Show recently opened files" value={settings.homeScreen.showRecentDocuments} onChange={v => updateNestedSettings('homeScreen', { showRecentDocuments: v })} />
-          <ToggleRow label="Upload Button" desc="Quick upload on home screen" value={settings.homeScreen.showUploadButton} onChange={v => updateNestedSettings('homeScreen', { showUploadButton: v })} />
-          <ToggleRow label="Crop & Enhance" desc="Editing workflow button & nav" value={settings.homeScreen.showCropEnhanceButton} onChange={v => updateNestedSettings('homeScreen', { showCropEnhanceButton: v })} />
-          <ToggleRow label="Print Settings" desc="Paper & copies button" value={settings.homeScreen.showPrintSettings} onChange={v => updateNestedSettings('homeScreen', { showPrintSettings: v })} />
-          <ToggleRow label="Printer Connection" desc="Connect printer button & nav" value={settings.homeScreen.showPrinterConnection} onChange={v => updateNestedSettings('homeScreen', { showPrinterConnection: v })} />
-          <ToggleRow label="Quick Print Button" desc="Large print button at bottom" value={settings.homeScreen.showQuickPrintButton} onChange={v => updateNestedSettings('homeScreen', { showQuickPrintButton: v })} />
+          <ToggleRow label="Upload Area" desc="Drag & drop upload zone on Home" value={settings.homeScreen.showUploadButton} onChange={v => updateNestedSettings('homeScreen', { showUploadButton: v })} />
+          <ToggleRow label="Recent Documents" desc="Show recently opened files on Home" value={settings.homeScreen.showRecentDocuments} onChange={v => updateNestedSettings('homeScreen', { showRecentDocuments: v })} />
         </SettingsCategory>
 
         {/* Category B: Upload */}
@@ -113,6 +108,11 @@ export default function SettingsPage() {
         >
           <ToggleRow label="Manual Crop" desc="Four draggable crop corners" value={settings.editing.manualCrop} onChange={v => updateNestedSettings('editing', { manualCrop: v })} />
           <ToggleRow label="Automatic Crop" desc="Auto detect document edges" value={settings.editing.autoCrop} onChange={v => updateNestedSettings('editing', { autoCrop: v })} />
+          <ToggleRow label="Square Crop" desc="Crop to square aspect ratio" value={settings.editing.squareCrop} onChange={v => updateNestedSettings('editing', { squareCrop: v })} />
+          <ToggleRow label="Portrait Crop (3:4)" desc="Standard portrait preset" value={settings.editing.portraitCrop} onChange={v => updateNestedSettings('editing', { portraitCrop: v })} />
+          <ToggleRow label="Landscape Crop (4:3)" desc="Standard landscape preset" value={settings.editing.landscapeCrop} onChange={v => updateNestedSettings('editing', { landscapeCrop: v })} />
+          <ToggleRow label="A4 Crop" desc="A4 paper aspect ratio" value={settings.editing.a4Crop} onChange={v => updateNestedSettings('editing', { a4Crop: v })} />
+          <ToggleRow label="Custom Crop Ratio" desc="Enter a custom W:H ratio" value={settings.editing.customCrop} onChange={v => updateNestedSettings('editing', { customCrop: v })} />
           <ToggleRow label="Rotation" desc="Rotate document left/right" value={settings.editing.rotation} onChange={v => updateNestedSettings('editing', { rotation: v })} />
           <ToggleRow label="Resize" desc="Change output pixel dimensions" value={settings.editing.resize} onChange={v => updateNestedSettings('editing', { resize: v })} />
           <ToggleRow label="Scaling" desc="Scale image percentage" value={settings.editing.scaling} onChange={v => updateNestedSettings('editing', { scaling: v })} />
@@ -130,10 +130,10 @@ export default function SettingsPage() {
           <ToggleRow label="Before/After Comparison" desc="Original vs enhanced view" value={settings.editing.beforeAfterComparison} onChange={v => updateNestedSettings('editing', { beforeAfterComparison: v })} />
         </SettingsCategory>
 
-        {/* Category D: Print Settings */}
+        {/* Category D: Print / Copies Settings */}
         <SettingsCategory
-          title="Print Settings Visibility"
-          subtitle="Choose visible print options"
+          title="Copies & Print Settings Visibility"
+          subtitle="Choose visible print & layout options"
           expanded={expandedCategories.has('printSettingsVisibility')}
           onToggle={() => toggleCategory('printSettingsVisibility')}
           onEnableAll={() => enableAll('printSettingsVisibility')}
@@ -146,9 +146,10 @@ export default function SettingsPage() {
           <ToggleRow label="Single/Double-Sided" desc="Print sides selection" value={settings.printSettingsVisibility.printSides} onChange={v => updateNestedSettings('printSettingsVisibility', { printSides: v })} />
           <ToggleRow label="Duplex Binding" desc="Long/Short edge binding" value={settings.printSettingsVisibility.duplexBinding} onChange={v => updateNestedSettings('printSettingsVisibility', { duplexBinding: v })} />
           <ToggleRow label="Page Range" desc="All pages or custom range" value={settings.printSettingsVisibility.pageRange} onChange={v => updateNestedSettings('printSettingsVisibility', { pageRange: v })} />
-          <ToggleRow label="Scaling" desc="Fit / Actual / Custom %" value={settings.printSettingsVisibility.scaling} onChange={v => updateNestedSettings('printSettingsVisibility', { scaling: v })} />
+          <ToggleRow label="Scaling Slider" desc="50% – 150% image scaling" value={settings.printSettingsVisibility.scaling} onChange={v => updateNestedSettings('printSettingsVisibility', { scaling: v })} />
+          <ToggleRow label="Placement Grid" desc="3×3 sheet placement alignment" value={settings.printSettingsVisibility.placement} onChange={v => updateNestedSettings('printSettingsVisibility', { placement: v })} />
           <ToggleRow label="Color Mode" desc="Color / Grayscale / B&W" value={settings.printSettingsVisibility.colorMode} onChange={v => updateNestedSettings('printSettingsVisibility', { colorMode: v })} />
-          <ToggleRow label="Pages per Sheet" desc="1, 2, or 4 pages" value={settings.printSettingsVisibility.pagesPerSheet} onChange={v => updateNestedSettings('printSettingsVisibility', { pagesPerSheet: v })} />
+          <ToggleRow label="Pages per Sheet" desc="1, 2, 4, 6, 9, or 16 pages" value={settings.printSettingsVisibility.pagesPerSheet} onChange={v => updateNestedSettings('printSettingsVisibility', { pagesPerSheet: v })} />
           <ToggleRow label="Margins" desc="None / Minimal / Normal / Wide" value={settings.printSettingsVisibility.margins} onChange={v => updateNestedSettings('printSettingsVisibility', { margins: v })} />
           <ToggleRow label="Collation" desc="Collate copies" value={settings.printSettingsVisibility.collation} onChange={v => updateNestedSettings('printSettingsVisibility', { collation: v })} />
         </SettingsCategory>
@@ -267,6 +268,20 @@ export default function SettingsPage() {
             <SelectRow label="Print Sides" value={settings.defaults.printSides} options={['single','double']} onChange={v => updateNestedSettings('defaults', { printSides: v as PrintSides })} />
             <SelectRow label="Default Enhancement Preset" value={settings.defaults.defaultEnhancementPreset} options={['none','light','balanced','strong']} onChange={v => updateNestedSettings('defaults', { defaultEnhancementPreset: v as 'none' | 'light' | 'balanced' | 'strong' })} />
           </div>
+        </SettingsCategory>
+
+        {/* Category I: Navigation */}
+        <SettingsCategory
+          title="Navigation Tabs"
+          subtitle="Show or hide tabs in the bottom bar"
+          expanded={expandedCategories.has('navigation')}
+          onToggle={() => toggleCategory('navigation')}
+          onReset={() => resetCategory('navigation')}
+        >
+          <div className="py-2 text-xs text-slate-500 italic">Home and Print are always visible.</div>
+          <ToggleRow label="Edit Tab" desc="Image editing workspace" value={settings.navigation.showEdit} onChange={v => updateNestedSettings('navigation', { showEdit: v })} />
+          <ToggleRow label="Copies Tab" desc="Page layout & copies settings" value={settings.navigation.showCopies} onChange={v => updateNestedSettings('navigation', { showCopies: v })} />
+          <ToggleRow label="Connect Tab" desc="Printer connection" value={settings.navigation.showConnect} onChange={v => updateNestedSettings('navigation', { showConnect: v })} />
         </SettingsCategory>
 
         {/* Category H: Data & Storage */}
