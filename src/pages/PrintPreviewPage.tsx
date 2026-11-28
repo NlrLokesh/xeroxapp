@@ -179,7 +179,7 @@ export default function PrintPreviewPage() {
         return;
       }
 
-      // Case 3: Direct WebUSB Print when printer advertises PDF / PostScript / PCL5
+      // Case 3: Direct WebUSB Print when printer advertises PDF / PostScript / PCL6 / PCL5
       if (connectedPrinter?.connectionType === 'webusb' && connectedPrinter.directUsbPrintSupported) {
         setStatusMessage(`Spooling directly to ${connectedPrinter.name} via USB...`);
         const res = await printViaWebUsb(connectedPrinter, pages, effectiveSettings);
@@ -188,10 +188,8 @@ export default function PrintPreviewPage() {
           setStatusMessage(res.message);
           return;
         }
-        // If direct WebUSB transfer failed (e.g. OS claimed interface), fall back to OS Print Dialog
-        setStatusMessage(`${res.message} Opening System Print dialog...`);
-        window.print();
-        setPrintStatus('idle');
+        setPrintStatus('error');
+        setErrorMsg(res.message);
         return;
       }
 

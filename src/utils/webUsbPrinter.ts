@@ -113,10 +113,11 @@ export function parseIeee1284Id(raw: string): {
   };
 }
 
-function pickDirectPdl(langs: string[]): 'PDF' | 'PS' | 'PCL5' | null {
+function pickDirectPdl(langs: string[]): 'PDF' | 'PS' | 'PCL6' | 'PCL5' | null {
   const upper = langs.map(l => l.toUpperCase());
   if (upper.some(l => l === 'PDF' || l.includes('PDF'))) return 'PDF';
   if (upper.some(l => l === 'PS' || l.includes('POSTSCRIPT'))) return 'PS';
+  if (upper.some(l => l === 'PCL6' || l === 'PCLXL' || l.includes('PCL6') || l.includes('PCL-XL'))) return 'PCL6';
   if (upper.some(l => l === 'PCL5' || l === 'PCL5E' || l === 'PCL5C' || l === 'PCL3' || l === 'PCL')) return 'PCL5';
   return null;
 }
@@ -200,7 +201,7 @@ export async function probeWebUsbPrinter(device: WebUsbDevice): Promise<PrinterI
     compatibilityWarning = `USB Printer Class (0x07) detected, but browser could not claim the USB interface (${claimError}). Tap Print to use System / Android Print Service instead.`;
   } else if (parsed) {
     status = 'detected';
-    compatibilityWarning = `Detected IEEE 1284 languages: ${languages.join(', ')}. Direct WebUSB supports PDF, PostScript, and PCL5; tapping Print will automatically use System / Android Print Service for this model.`;
+    compatibilityWarning = `Detected IEEE 1284 languages: ${languages.join(', ')}. Direct WebUSB supports PDF, PostScript, PCL6, and PCL5; tapping Print will automatically use System / Android Print Service for this model.`;
   } else {
     status = 'detected';
     compatibilityWarning = 'USB Printer Class (0x07) detected, but IEEE 1284 Device ID could not be read. Tapping Print will use System / Android Print Service.';
@@ -474,8 +475,118 @@ function buildPostScriptJob(canvases: HTMLCanvasElement[], settings: PrintSettin
   return new TextEncoder().encode(chunks.join(''));
 }
 
+function buildPcl6Job(canvases: HTMLCanvasElement[], settings: PrintSettings): Uint8Array {
+  const mediaCode: Record<PaperSize, number> = {
+    Letter: 0,
+    Legal: 1,
+    A4: 2,
+    A3: 5,
+    A5: 16,
+    Custom: 2,
+  };
+  const copies = Math.max(1, settings.copies || 1);
+  const orient = settings.orientation === 'landscape' ? 1 : 0;
+  const media = mediaCode[settings.paperSize] ?? 2;
+  const enc = new TextEncoder();
+  const chunks: Uint8Array[] = [];
+
+  const u8 = (v: number) => v & 0xff;
+  const u16le = (v: number) => [v & 0xff, (v >> 8) & 0xff];
+  const u32le = (v: number) => [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 24) & 0xff];
+  const attrUbyte = (attr: number, val: number) => new Uint8Array([0xc0, u8(val), 0xf8, attr]);
+  const attrU16 = (attr: number, val: number) => new Uint8Array([0xc1, ...u16le(val), 0xf8, attr]);
+  const attrU16XY = (attr: number, x: number, y: number) =>
+    new Uint8Array([0xd1, ...u16le(x), ...u16le(y), 0xf8, attr]);
+  const op = (code: number) => new Uint8Array([code]);
+
+  // PJL enter PCL-XL
+  chunks.push(
+    enc.encode(
+      `\x1b%-12345X@PJL JOB NAME="XeroxEditor"\r\n@PJL SET RESOLUTION=600\r\n@PJL ENTER LANGUAGE=PCLXL\r\n` +
+      `) HP-PCL XL;2;0;Comment XeroxEditor\n`
+    )
+  );
+
+  // BeginSession (Measure=Inch(0), UnitsPerMeasure=(150,150), ErrorReport=NoReporting(0))
+  chunks.push(attrUbyte(0x86, 0), attrU16XY(0x89, 150, 150), attrUbyte(0x8f, 0), op(0x41));
+  // OpenDataSource (SourceType=0, DataOrg=BinaryLowByteFirst(1))
+  chunks.push(attrUbyte(0x88, 0), attrUbyte(0x82, 1), op(0x48));
+
+  for (let c = 0; c < copies; c++) {
+    for (const canvas of canvases) {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) continue;
+      const w = canvas.width;
+      const h = canvas.height;
+      const { data } = ctx.getImageData(0, 0, w, h);
+
+      // BeginPage
+      chunks.push(attrUbyte(0x28, orient), attrUbyte(0x25, media), op(0x43));
+      // SetColorSpace (eGray = 1)
+      chunks.push(attrUbyte(0x03, 1), op(0x6a));
+      // SetCursor (0, 0)
+      chunks.push(attrU16XY(0x4c, 0, 0), op(0x6b));
+      // BeginImage (DirectPixel=0, 8-bit=2, SourceWidth=w, SourceHeight=h, DestinationSize=(w,h))
+      chunks.push(
+        attrUbyte(0x64, 0),
+        attrUbyte(0x62, 2),
+        attrU16(0x6c, w),
+        attrU16(0x6b, h),
+        attrU16XY(0x67, w, h),
+        op(0xb0)
+      );
+
+      // PCL-XL scanlines must be padded to a 4-byte boundary
+      const stride = Math.ceil(w / 4) * 4;
+      const stripH = 64;
+      for (let startY = 0; startY < h; startY += stripH) {
+        const blockH = Math.min(stripH, h - startY);
+        const buf = new Uint8Array(blockH * stride);
+        buf.fill(255); // white padding
+
+        for (let dy = 0; dy < blockH; dy++) {
+          const y = startY + dy;
+          const rowOut = dy * stride;
+          for (let x = 0; x < w; x++) {
+            const idx = (y * w + x) * 4;
+            const gray = Math.round(0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2]);
+            buf[rowOut + x] = settings.colorMode === 'blackAndWhite' ? (gray > 135 ? 255 : 0) : gray;
+          }
+        }
+
+        // ReadImage (StartLine=startY, BlockHeight=blockH, CompressMode=0) + dataLength(0xfa) + bytes
+        chunks.push(
+          attrU16(0x6d, startY),
+          attrU16(0x63, blockH),
+          attrUbyte(0x65, 0),
+          op(0xb1),
+          new Uint8Array([0xfa, ...u32le(buf.length)]),
+          buf
+        );
+      }
+
+      // EndImage
+      chunks.push(op(0xb2));
+      // EndPage (PageCopies=1)
+      chunks.push(attrU16(0x31, 1), op(0x44));
+    }
+  }
+
+  // CloseDataSource + EndSession + PJL EOJ
+  chunks.push(op(0x49), op(0x42), enc.encode(`\x1b%-12345X@PJL EOJ\r\n\x1b%-12345X`));
+
+  const totalLen = chunks.reduce((s, a) => s + a.length, 0);
+  const out = new Uint8Array(totalLen);
+  let pos = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, pos);
+    pos += chunk.length;
+  }
+  return out;
+}
+
 /**
- * Spools a print job directly over WebUSB using the printer's supported PDL (PDF, PostScript, or PCL5).
+ * Spools a print job directly over WebUSB using the printer's supported PDL (PDF, PostScript, PCL6, or PCL5).
  */
 export async function printViaWebUsb(
   printer: PrinterInfo,
@@ -494,7 +605,7 @@ export async function printViaWebUsb(
   if (!pdl) {
     return {
       ok: false,
-      message: 'Printer does not advertise PDF, PostScript, or PCL5 over IEEE 1284.',
+      message: 'Printer does not advertise PDF, PostScript, PCL6, or PCL5 over IEEE 1284.',
     };
   }
 
@@ -503,7 +614,9 @@ export async function printViaWebUsb(
     payload = await generatePrintPdf(pages, settings, true);
   } else {
     const canvases = await renderSheetsToCanvases(pages, settings);
-    payload = pdl === 'PS' ? buildPostScriptJob(canvases, settings) : buildPcl5Job(canvases, settings);
+    if (pdl === 'PS') payload = buildPostScriptJob(canvases, settings);
+    else if (pdl === 'PCL6') payload = buildPcl6Job(canvases, settings);
+    else payload = buildPcl5Job(canvases, settings);
   }
 
   await writeBytesToWebUsb(device, payload);
@@ -515,7 +628,7 @@ export async function printViaWebUsb(
 }
 
 /**
- * Sends a minimal real test page over WebUSB for PDF / PostScript / PCL5 printers.
+ * Sends a minimal real test page over WebUSB for PDF / PostScript / PCL6 / PCL5 printers.
  */
 export async function sendWebUsbTestPage(printer: PrinterInfo): Promise<{ ok: boolean; message: string }> {
   const device = await findAuthorizedWebUsbDevice(printer.id);
@@ -526,7 +639,7 @@ export async function sendWebUsbTestPage(printer: PrinterInfo): Promise<{ ok: bo
   if (!pdl) {
     return {
       ok: false,
-      message: `Printer languages (${printer.capabilities.supportedLanguages.join(', ')}) do not include PDF/PS/PCL5 for raw WebUSB test print. Use System / Android Print Service.`,
+      message: `Printer languages (${printer.capabilities.supportedLanguages.join(', ')}) do not include PDF/PS/PCL6/PCL5 for raw WebUSB test print. Use System / Android Print Service.`,
     };
   }
 
@@ -542,7 +655,7 @@ export async function sendWebUsbTestPage(printer: PrinterInfo): Promise<{ ok: bo
       `Xerox Editor USB Test Page\r\nPrinter: ${printer.name}\r\nLanguage: PCL5\x0c\x1bE`
     );
   } else {
-    // Minimal PDF via canvas
+    // Minimal test page rendered via canvas (for PDF or PCL6)
     const c = document.createElement('canvas');
     c.width = 600;
     c.height = 800;
@@ -554,6 +667,7 @@ export async function sendWebUsbTestPage(printer: PrinterInfo): Promise<{ ok: bo
     ctx.fillText('Xerox Editor USB Test Page', 60, 120);
     ctx.font = '18px sans-serif';
     ctx.fillText(`Printer: ${printer.name}`, 60, 170);
+    ctx.fillText(`Protocol: ${pdl}`, 60, 205);
     const dummyPage: DocumentPage = {
       id: 'test',
       fileName: 'test.png',
@@ -568,13 +682,19 @@ export async function sendWebUsbTestPage(printer: PrinterInfo): Promise<{ ok: bo
       },
       rotation: 0,
     };
-    bytes = await generatePrintPdf([dummyPage], {
+    const testSettings: PrintSettings = {
       paperSize: 'A4', customWidth: 210, customHeight: 297,
       orientation: 'portrait', copies: 1, printSides: 'single', duplexBinding: 'longEdge',
       pageRange: 'all', customPageRange: '', scaling: 'fit', customScalePercent: 100,
       scalingPercent: 100, placement: 'mc', colorMode: 'grayscale',
       pagesPerSheet: 1, margins: 'normal', collate: true,
-    });
+    };
+    if (pdl === 'PCL6') {
+      const canvases = await renderSheetsToCanvases([dummyPage], testSettings);
+      bytes = buildPcl6Job(canvases, testSettings);
+    } else {
+      bytes = await generatePrintPdf([dummyPage], testSettings);
+    }
   }
 
   await writeBytesToWebUsb(device, bytes);
