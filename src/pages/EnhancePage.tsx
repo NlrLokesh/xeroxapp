@@ -2,7 +2,7 @@ import React, { useState, useCallback, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   RotateCcw, RotateCw, Maximize2, Undo2, Redo2,
-  RefreshCw, ChevronLeft, ChevronRight, ArrowRight,
+  RefreshCw, ChevronLeft, ChevronRight, ChevronDown, ArrowRight,
   Sun, Contrast, Eye, Droplets, Eraser, Wind, Sparkles,
   Layers, Crop, Scan, Scale, Check, X, Contrast as BwIcon,
   type LucideIcon
@@ -50,6 +50,7 @@ export default function EnhancePage() {
   const [customRatioH, setCustomRatioH] = useState<string>('5');
   const [isEditingCrop, setIsEditingCrop] = useState(false);
   const [cropDirty, setCropDirty] = useState(false);
+  const [showCropOptions, setShowCropOptions] = useState(false);
   const [imgDims, setImgDims] = useState<{ w: number; h: number }>({ w: 1000, h: 1400 });
 
   const anyCropBarEnabled =
@@ -388,7 +389,6 @@ export default function EnhancePage() {
                     : 'none'
                 }
                 corners={draftCorners}
-                preset={activePreset}
                 onChange={handleDraftCornersChange}
               />
             ) : (
@@ -502,71 +502,143 @@ export default function EnhancePage() {
             </div>
           )}
 
-          {/* B. Quick Action Bar: Crop & Enhance options on left, Rotation icons aligned right */}
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex gap-1.5 overflow-x-auto scrollbar-hide items-center min-w-0">
-              {anyCropBarEnabled && (
-                <button
-                  onClick={() => {
+          {/* B. Primary Row: Horizontal Crop card on left + Rotate icons on right */}
+          {(anyCropVisible || editing.rotation) && (
+            <div className="space-y-2">
+              <div className="flex items-stretch gap-2">
+                {anyCropVisible && (() => {
+                  const presetCount = [
+                    editing.manualCrop,
+                    editing.squareCrop,
+                    editing.portraitCrop,
+                    editing.landscapeCrop,
+                    editing.a4Crop,
+                    editing.customCrop,
+                  ].filter(Boolean).length;
+                  const hasExtraDrawer = presetCount > 1 || editing.autoCrop || editing.resize || !!currentPage.enhancements.cropCorners;
+                  const presetLabel = activePreset === 'free' ? 'Free' : activePreset.toUpperCase();
+
+                  return (
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => {
+                        if (anyCropBarEnabled) {
+                          setShowComparison(false);
+                          setIsEditingCrop(prev => !prev);
+                        } else if (hasExtraDrawer) {
+                          setShowCropOptions(o => !o);
+                        }
+                      }}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          if (anyCropBarEnabled) {
+                            setShowComparison(false);
+                            setIsEditingCrop(prev => !prev);
+                          } else if (hasExtraDrawer) {
+                            setShowCropOptions(o => !o);
+                          }
+                        }
+                      }}
+                      aria-label="Toggle crop mode"
+                      className={cn(
+                        'flex-1 min-w-0 glass-card px-3 py-2 flex items-center justify-between gap-2 cursor-pointer transition-all active:scale-[0.99]',
+                        isEditingCrop
+                          ? 'border-cyan-500/45 bg-cyan-500/10'
+                          : 'hover:border-white/20'
+                      )}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className={cn(
+                          'w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 transition-colors',
+                          isEditingCrop ? 'bg-cyan-500/25 text-cyan-400' : 'bg-white/5 text-slate-300'
+                        )}>
+                          <Crop size={17} />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-white leading-tight">Crop</p>
+                          <p className="text-[10px] text-slate-400 truncate">
+                            {isEditingCrop
+                              ? `${presetLabel} · Drag lines or corners`
+                              : currentPage.enhancements.cropCorners
+                                ? `${presetLabel} cropped · Tap to adjust`
+                                : 'Tap to adjust crop area'}
+                          </p>
+                        </div>
+                      </div>
+
+                      {hasExtraDrawer && (
+                        <button
+                          type="button"
+                          onClick={e => {
+                            e.stopPropagation();
+                            setShowCropOptions(o => !o);
+                          }}
+                          className={cn(
+                            'flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-semibold border transition-colors flex-shrink-0',
+                            showCropOptions
+                              ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-300'
+                              : 'bg-white/5 border-white/10 text-slate-300 hover:text-white'
+                          )}
+                          aria-label="Crop options and presets"
+                          aria-expanded={showCropOptions}
+                        >
+                          <span>Options</span>
+                          <ChevronDown size={12} className={cn('transition-transform', showCropOptions && 'rotate-180')} />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {editing.rotation && (
+                  <div className="flex items-center gap-1.5 flex-shrink-0 ml-auto">
+                    <button
+                      onClick={() => handleRotate('left')}
+                      className="btn-icon w-11 h-full min-h-[48px] rounded-2xl"
+                      title="Rotate Left"
+                      aria-label="Rotate Left"
+                    >
+                      <RotateCcw size={17} />
+                    </button>
+                    <button
+                      onClick={() => handleRotate('right')}
+                      className="btn-icon w-11 h-full min-h-[48px] rounded-2xl"
+                      title="Rotate Right"
+                      aria-label="Rotate Right"
+                    >
+                      <RotateCw size={17} />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Expanded single-location crop presets / auto detect / resize drawer */}
+              {anyCropVisible && showCropOptions && (
+                <CropSectionPanel
+                  page={currentPage}
+                  editing={editing}
+                  isEditingCrop={isEditingCrop}
+                  activePreset={activePreset}
+                  customRatioW={customRatioW}
+                  customRatioH={customRatioH}
+                  onChangeCustomRatioW={setCustomRatioW}
+                  onChangeCustomRatioH={setCustomRatioH}
+                  onSelectPreset={handleSelectCropPreset}
+                  onAutoCrop={handleAutoCrop}
+                  onStartCrop={() => {
                     setShowComparison(false);
-                    setIsEditingCrop(prev => !prev);
+                    setIsEditingCrop(true);
                   }}
-                  className={cn(
-                    'flex-shrink-0 flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-xl border transition-all active:scale-95',
-                    isEditingCrop
-                      ? 'bg-cyan-500/20 border-cyan-500/45 text-cyan-400'
-                      : 'btn-secondary'
-                  )}
-                  aria-label="Toggle crop mode"
-                  aria-pressed={isEditingCrop}
-                >
-                  <Crop size={14} />
-                  Crop
-                </button>
-              )}
-              {editing.autoEnhancement && (
-                <button
-                  onClick={handleAutoEnhance}
-                  className="flex-shrink-0 flex items-center gap-1.5 bg-gradient-to-r from-cyan-500 to-blue-600 text-white text-xs font-semibold px-3.5 py-2 rounded-xl shadow-glow-sm active:scale-95 transition-all"
-                >
-                  <Sparkles size={13} />
-                  Auto Enhance
-                </button>
-              )}
-              {editing.autoCrop && (
-                <button
-                  onClick={handleAutoCrop}
-                  className="btn-secondary flex-shrink-0 flex items-center gap-1.5 text-xs px-3 py-2"
-                >
-                  <Scan size={13} />
-                  Auto Crop
-                </button>
+                  onResetCrop={handleResetCropToOriginal}
+                  onResize={(w, h) => applyAndSave({ ...enhancements, resizeWidth: w, resizeHeight: h }, true)}
+                />
               )}
             </div>
+          )}
 
-            {editing.rotation && (
-              <div className="flex items-center gap-1.5 flex-shrink-0 ml-auto">
-                <button
-                  onClick={() => handleRotate('left')}
-                  className="btn-icon w-9 h-9"
-                  title="Rotate Left"
-                  aria-label="Rotate Left"
-                >
-                  <RotateCcw size={15} />
-                </button>
-                <button
-                  onClick={() => handleRotate('right')}
-                  className="btn-icon w-9 h-9"
-                  title="Rotate Right"
-                  aria-label="Rotate Right"
-                >
-                  <RotateCw size={15} />
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* C. Dedicated Black & White quick toggle right up front */}
+          {/* C. Dedicated Black & White quick toggle right below Crop & Rotate */}
           {editing.blackAndWhite && (
             <div className="glass-card px-3 py-2.5 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -609,26 +681,15 @@ export default function EnhancePage() {
             </div>
           )}
 
-          {/* D. Dedicated Crop Section */}
-          {anyCropVisible && (
-            <CropSectionPanel
-              page={currentPage}
-              editing={editing}
-              isEditingCrop={isEditingCrop}
-              activePreset={activePreset}
-              customRatioW={customRatioW}
-              customRatioH={customRatioH}
-              onChangeCustomRatioW={setCustomRatioW}
-              onChangeCustomRatioH={setCustomRatioH}
-              onSelectPreset={handleSelectCropPreset}
-              onAutoCrop={handleAutoCrop}
-              onStartCrop={() => {
-                setShowComparison(false);
-                setIsEditingCrop(true);
-              }}
-              onResetCrop={handleResetCropToOriginal}
-              onResize={(w, h) => applyAndSave({ ...enhancements, resizeWidth: w, resizeHeight: h }, true)}
-            />
+          {/* Auto Enhance bar (when enabled in App Settings) */}
+          {editing.autoEnhancement && (
+            <button
+              onClick={handleAutoEnhance}
+              className="w-full flex items-center justify-center gap-1.5 bg-gradient-to-r from-cyan-500/20 to-blue-600/20 border border-cyan-500/35 text-cyan-300 text-xs font-semibold px-3.5 py-2.5 rounded-xl active:scale-95 transition-all"
+            >
+              <Sparkles size={14} />
+              Auto Enhance
+            </button>
           )}
 
           {/* E. Enhancement Controls (Adjust + Faded Recovery) */}

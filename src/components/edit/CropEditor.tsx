@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ZoomIn, ZoomOut } from 'lucide-react';
-import type { CropCorners, CropPreset, Point } from '../../types';
+import type { CropCorners, Point } from '../../types';
 import { cn, dataUrlToImage } from '../../utils/helpers';
 
 type DragKind =
@@ -125,13 +124,11 @@ export default function CropEditor({
   imageUrl,
   previewFilter = 'none',
   corners,
-  preset,
   onChange,
 }: {
   imageUrl: string;
   previewFilter?: string;
   corners: CropCorners;
-  preset: CropPreset;
   onChange: (c: CropCorners) => void;
 }) {
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -140,7 +137,6 @@ export default function CropEditor({
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
   const [frozenView, setFrozenView] = useState<View | null>(null);
-  const [autoZoom, setAutoZoom] = useState(true);
 
   useEffect(() => {
     const el = wrapperRef.current;
@@ -176,7 +172,7 @@ export default function CropEditor({
   const cx = (Math.max(...xs) + Math.min(...xs)) / 2;
   const cy = (Math.max(...ys) + Math.min(...ys)) / 2;
 
-  // Zoom so the crop region (plus room for handles) fills the preview
+  // Fixed auto-zoom so the cropped area fills the preview after each drag
   let fitView: View = NO_ZOOM;
   if (frameW > 0 && frameH > 0) {
     const margin = 30;
@@ -189,8 +185,7 @@ export default function CropEditor({
       fitView = { zoom, tx: -(cx - 0.5) * frameW * zoom, ty: -(cy - 0.5) * frameH * zoom };
     }
   }
-  const canZoom = fitView.zoom > 1.04;
-  const view = frozenView ?? (autoZoom ? fitView : NO_ZOOM);
+  const view = frozenView ?? fitView;
   const inv = 1 / view.zoom;
 
   const toNormalized = (clientX: number, clientY: number, rect: DOMRect): Point => ({
@@ -372,22 +367,6 @@ export default function CropEditor({
         </div>
       ) : (
         <div className="spinner" />
-      )}
-
-      <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-navy-900/80 border border-cyan-500/30 text-[10px] font-bold uppercase text-cyan-400 pointer-events-none z-10">
-        {preset} crop
-      </span>
-
-      {canZoom && !drag && (
-        <button
-          type="button"
-          data-crop-ui
-          onClick={() => setAutoZoom(z => !z)}
-          className="absolute bottom-2 right-2 z-20 flex items-center gap-1 px-2.5 py-1 rounded-full bg-navy-900/85 backdrop-blur-md border border-cyan-500/35 text-[10px] font-semibold text-cyan-300 shadow-lg active:scale-95 transition-all"
-        >
-          {autoZoom ? <ZoomOut size={12} /> : <ZoomIn size={12} />}
-          {autoZoom ? 'Full View' : 'Zoom Crop'}
-        </button>
       )}
     </div>
   );
