@@ -64,8 +64,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, [settings]);
 
   // Apply theme + system listener
+  const theme = settings.appearance.theme;
   useEffect(() => {
-    const { theme } = settings.appearance;
     const root = document.documentElement;
     const apply = (isDark: boolean) => {
       if (isDark) {
@@ -92,7 +92,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       mq.addEventListener('change', handler);
       return () => mq.removeEventListener('change', handler);
     }
-  }, [settings.appearance.theme]);
+  }, [theme]);
 
   // Apply density class
   useEffect(() => {

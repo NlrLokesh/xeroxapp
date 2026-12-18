@@ -66,6 +66,8 @@ export default function EnhancePage() {
         .then(img => setImgDims({ w: img.naturalWidth || 1000, h: img.naturalHeight || 1400 }))
         .catch(() => {});
     }
+    // Intentionally re-initialize editor history and crop draft only when switching pages
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentPage?.id]);
 
   const anyAdjustVisible =

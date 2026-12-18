@@ -176,7 +176,7 @@ export default function PrinterPage() {
       }
       setTestResult({
         ok: false,
-        msg: 'Raw WebUSB test page requires PDF, PostScript, or PCL5. Opening System / Android Print Dialog...',
+        msg: 'Raw WebUSB test page requires PDF, PostScript, PCL6, or PCL5. Opening System / Android Print Dialog...',
       });
       window.print();
       return;
@@ -205,13 +205,13 @@ export default function PrinterPage() {
                   {androidBridgeAvailable
                     ? 'Android USB Host Bridge Active'
                     : webUsbAvailable
-                      ? 'Browser WebUSB Hardware Inspector'
+                      ? 'Direct WebUSB Printing Ready'
                       : 'WebUSB Not Supported in This Browser'}
                 </p>
                 <p className="text-xs text-slate-400 mt-1">
                   {androidBridgeAvailable
                     ? 'Connected via Xerox Editor Android Companion App (Android UsbManager + IEEE 1284 / PrintManager fallback).'
-                    : 'Browsers cannot universally print raw jobs to USB printers. For direct Android USB Host printing, run inside the Kotlin Android Companion App (`android-companion/`). Otherwise, use OS / Android Print Service below.'}
+                    : 'Probes USB printers via IEEE 1284 and spools PDF, PostScript, PCL6, or PCL5 directly over USB. For proprietary GDI/SPL printers, use the Kotlin Android Companion App (android-companion/) or OS / Android Print Service below.'}
                 </p>
               </div>
             </div>
