@@ -502,31 +502,53 @@ export default function EnhancePage() {
             </div>
           )}
 
-          {/* B. Compact Quick Action Bar immediately below preview */}
-          <div className="flex gap-1.5 overflow-x-auto scrollbar-hide items-center">
-            {editing.autoEnhancement && (
-              <button
-                onClick={handleAutoEnhance}
-                className="flex-shrink-0 flex items-center gap-1.5 bg-gradient-to-r from-cyan-500 to-blue-600 text-white text-xs font-semibold px-3.5 py-2 rounded-xl shadow-glow-sm active:scale-95 transition-all"
-              >
-                <Sparkles size={13} />
-                Auto Enhance
-              </button>
-            )}
-            {editing.autoCrop && (
-              <button
-                onClick={handleAutoCrop}
-                className="btn-secondary flex-shrink-0 flex items-center gap-1.5 text-xs px-3 py-2"
-              >
-                <Scan size={13} />
-                Auto Crop
-              </button>
-            )}
+          {/* B. Quick Action Bar: Crop & Enhance options on left, Rotation icons aligned right */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex gap-1.5 overflow-x-auto scrollbar-hide items-center min-w-0">
+              {anyCropBarEnabled && (
+                <button
+                  onClick={() => {
+                    setShowComparison(false);
+                    setIsEditingCrop(prev => !prev);
+                  }}
+                  className={cn(
+                    'flex-shrink-0 flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-xl border transition-all active:scale-95',
+                    isEditingCrop
+                      ? 'bg-cyan-500/20 border-cyan-500/45 text-cyan-400'
+                      : 'btn-secondary'
+                  )}
+                  aria-label="Toggle crop mode"
+                  aria-pressed={isEditingCrop}
+                >
+                  <Crop size={14} />
+                  Crop
+                </button>
+              )}
+              {editing.autoEnhancement && (
+                <button
+                  onClick={handleAutoEnhance}
+                  className="flex-shrink-0 flex items-center gap-1.5 bg-gradient-to-r from-cyan-500 to-blue-600 text-white text-xs font-semibold px-3.5 py-2 rounded-xl shadow-glow-sm active:scale-95 transition-all"
+                >
+                  <Sparkles size={13} />
+                  Auto Enhance
+                </button>
+              )}
+              {editing.autoCrop && (
+                <button
+                  onClick={handleAutoCrop}
+                  className="btn-secondary flex-shrink-0 flex items-center gap-1.5 text-xs px-3 py-2"
+                >
+                  <Scan size={13} />
+                  Auto Crop
+                </button>
+              )}
+            </div>
+
             {editing.rotation && (
-              <>
+              <div className="flex items-center gap-1.5 flex-shrink-0 ml-auto">
                 <button
                   onClick={() => handleRotate('left')}
-                  className="btn-icon flex-shrink-0 w-9 h-9"
+                  className="btn-icon w-9 h-9"
                   title="Rotate Left"
                   aria-label="Rotate Left"
                 >
@@ -534,13 +556,13 @@ export default function EnhancePage() {
                 </button>
                 <button
                   onClick={() => handleRotate('right')}
-                  className="btn-icon flex-shrink-0 w-9 h-9"
+                  className="btn-icon w-9 h-9"
                   title="Rotate Right"
                   aria-label="Rotate Right"
                 >
                   <RotateCw size={15} />
                 </button>
-              </>
+              </div>
             )}
           </div>
 

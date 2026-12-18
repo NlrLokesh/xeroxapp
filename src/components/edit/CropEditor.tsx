@@ -13,7 +13,6 @@ interface DragState {
   start: Point;
   initial: CropCorners;
   frameRect: DOMRect;
-  wrapRect: DOMRect;
 }
 
 interface View {
@@ -27,8 +26,6 @@ const FRAME_PAD = 10;
 const CORNER_HIT_PX = 28;
 const EDGE_HIT_PX = 28;
 const EDGE_MID_HIT_PX = 26;
-const LOUPE_SIZE = 144;
-const LOUPE_ZOOM = 2.6;
 const NO_ZOOM: View = { zoom: 1, tx: 0, ty: 0 };
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -208,7 +205,6 @@ export default function CropEditor({
     if ((e.target as HTMLElement).closest('[data-crop-ui]')) return;
 
     const frameRect = frame.getBoundingClientRect();
-    const wrapRect = wrapper.getBoundingClientRect();
     const toScreen = (p: Point) => ({
       x: frameRect.left + p.x * frameRect.width,
       y: frameRect.top + p.y * frameRect.height,
@@ -277,7 +273,7 @@ export default function CropEditor({
     e.preventDefault();
     wrapper.setPointerCapture(e.pointerId);
     setFrozenView(view);
-    setDrag({ target, start, initial: corners.map(p => ({ ...p })) as CropCorners, frameRect, wrapRect });
+    setDrag({ target, start, initial: corners.map(p => ({ ...p })) as CropCorners, frameRect });
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -295,57 +291,6 @@ export default function CropEditor({
   const [tl, tr, br, bl] = corners;
   const polyPoints = corners.map(p => `${p.x * 100},${p.y * 100}`).join(' ');
   const maskPath = `M 0 0 H 100 V 100 H 0 Z M ${tl.x * 100} ${tl.y * 100} L ${tr.x * 100} ${tr.y * 100} L ${br.x * 100} ${br.y * 100} L ${bl.x * 100} ${bl.y * 100} Z`;
-
-  // Loupe: focal point = the corner / edge being dragged, kept right near the finger
-  let loupe: React.ReactNode = null;
-  if (drag && drag.target.kind !== 'move') {
-    const focal = drag.target.kind === 'corner' ? corners[drag.target.idx] : mids[drag.target.side];
-    const fr = drag.frameRect;
-    const wr = drag.wrapRect;
-    const fx = fr.left - wr.left + focal.x * fr.width;
-    const fy = fr.top - wr.top + focal.y * fr.height;
-    const half = LOUPE_SIZE / 2;
-    const gap = 54;
-
-    // Position straight above the dragged point (flip straight below only if near top edge)
-    let ly = fy - gap - half;
-    if (ly - half < 6) ly = fy + gap + half;
-    ly = clamp(ly, half + 6, Math.max(half + 6, wr.height - half - 6));
-
-    // Stay centered horizontally on the dragged point (slight inward shift if near side edge)
-    const lx = clamp(fx, half + 6, Math.max(half + 6, wr.width - half - 6));
-
-    // Keep total magnification balanced even when the page is already zoomed in
-    const relativeLoupeZoom = clamp((LOUPE_ZOOM * frameW) / Math.max(1, fr.width), 1.5, 2.6);
-    const magW = fr.width * relativeLoupeZoom;
-    const magH = fr.height * relativeLoupeZoom;
-    const offX = half - focal.x * magW;
-    const offY = half - focal.y * magH;
-
-    loupe = (
-      <div
-        className="absolute z-30 rounded-full border-[3px] border-cyan-400 shadow-glow-cyan overflow-hidden bg-navy-900 pointer-events-none"
-        style={{ width: LOUPE_SIZE, height: LOUPE_SIZE, left: lx - half, top: ly - half }}
-      >
-        <div className="absolute" style={{ width: magW, height: magH, left: offX, top: offY }}>
-          <img src={imageUrl} alt="" className="w-full h-full block max-w-none" style={{ filter: previewFilter }} />
-          <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 w-full h-full">
-            <polygon
-              points={polyPoints}
-              fill="none"
-              stroke="#00d4ff"
-              strokeWidth={2}
-              vectorEffect="non-scaling-stroke"
-            />
-          </svg>
-        </div>
-        <div className="absolute inset-0 flex items-center justify-center">
-          <div className="absolute w-6 h-px bg-white/90" />
-          <div className="absolute h-6 w-px bg-white/90" />
-        </div>
-      </div>
-    );
-  }
 
   const handleStyle = (p: Point): React.CSSProperties => ({
     left: `${p.x * 100}%`,
@@ -444,8 +389,6 @@ export default function CropEditor({
           {autoZoom ? 'Full View' : 'Zoom Crop'}
         </button>
       )}
-
-      {loupe}
     </div>
   );
 }
