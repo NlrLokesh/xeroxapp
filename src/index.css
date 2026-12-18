@@ -37,7 +37,8 @@
   body {
     @apply bg-navy-900 text-white antialiased;
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, sans-serif;
-    overscroll-behavior: none;
+    overscroll-behavior-x: none;
+    overscroll-behavior-y: auto;
   }
 
   .light body {
@@ -161,6 +162,7 @@
     background-color: rgba(10, 15, 30, 0.96);
     backdrop-filter: blur(12px);
     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    overscroll-behavior-y: contain;
   }
 
   .light .sticky-preview-bar {
