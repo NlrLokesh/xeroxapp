@@ -4,6 +4,7 @@ import {
   PrintSettings,
   PrinterInfo,
   RecentDocument,
+  SavedPrinter,
   DEFAULT_PRINT_SETTINGS,
   DEFAULT_ENHANCEMENTS,
 } from '../types';
@@ -17,7 +18,11 @@ import {
   saveRecentDocument,
   getRecentDocuments,
   clearRecentHistory,
+  loadSavedPrinters,
+  upsertSavedPrinter,
+  deleteSavedPrinter,
 } from '../utils/storage';
+import type { WebUsbConnectionEvent, WebUsbNavigator } from '../utils/webUsbPrinter';
 import { useSettings } from './SettingsContext';
 
 interface DocumentContextType {
@@ -25,6 +30,7 @@ interface DocumentContextType {
   currentPageIndex: number;
   printSettings: PrintSettings;
   connectedPrinter: PrinterInfo | null;
+  savedPrinters: SavedPrinter[];
   recentDocuments: RecentDocument[];
   addFiles: (files: File[]) => Promise<void>;
   removePage: (id: string) => void;
@@ -34,6 +40,8 @@ interface DocumentContextType {
   updatePrintSettings: (updates: Partial<PrintSettings>) => void;
   resetPrintSettingsToDefaults: () => void;
   setConnectedPrinter: (printer: PrinterInfo | null) => void;
+  savePrinter: (printer: PrinterInfo) => void;
+  removeSavedPrinter: (printerId: string) => void;
   clearAll: () => Promise<void>;
   clearRecent: () => Promise<void>;
   loadRecentDoc: (doc: RecentDocument) => void;
@@ -60,7 +68,39 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
   }), [settings.defaults]);
 
   const [printSettings, setPrintSettings] = useState<PrintSettings>(buildDefaultsPrintSettings);
-  const [connectedPrinter, setConnectedPrinter] = useState<PrinterInfo | null>(null);
+  const [connectedPrinter, setConnectedPrinterState] = useState<PrinterInfo | null>(null);
+  const [savedPrinters, setSavedPrinters] = useState<SavedPrinter[]>(() => loadSavedPrinters());
+
+  const savePrinter = useCallback((printer: PrinterInfo) => {
+    setSavedPrinters(upsertSavedPrinter(printer));
+  }, []);
+
+  const removeSavedPrinter = useCallback((printerId: string) => {
+    setSavedPrinters(deleteSavedPrinter(printerId));
+  }, []);
+
+  const setConnectedPrinter = useCallback((printer: PrinterInfo | null) => {
+    setConnectedPrinterState(printer);
+    if (
+      printer &&
+      printer.connectionType !== 'system-print' &&
+      (printer.status === 'ready' || printer.status === 'detected')
+    ) {
+      setSavedPrinters(upsertSavedPrinter(printer));
+    }
+  }, []);
+
+  // Clear active tick when a connected WebUSB printer is physically unplugged
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('usb' in navigator)) return;
+    const usb = (navigator as unknown as WebUsbNavigator).usb;
+    const handleDisconnect = (event: WebUsbConnectionEvent) => {
+      const disconnectedId = `webusb-${event.device.vendorId}-${event.device.productId}`;
+      setConnectedPrinterState(prev => (prev?.id === disconnectedId ? null : prev));
+    };
+    usb.addEventListener('disconnect', handleDisconnect);
+    return () => usb.removeEventListener('disconnect', handleDisconnect);
+  }, []);
 
   // Hydrate temp pages & recent docs from IndexedDB
   useEffect(() => {
@@ -211,6 +251,7 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
       currentPageIndex,
       printSettings,
       connectedPrinter,
+      savedPrinters,
       recentDocuments,
       addFiles,
       removePage,
@@ -220,6 +261,8 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
       updatePrintSettings,
       resetPrintSettingsToDefaults,
       setConnectedPrinter,
+      savePrinter,
+      removeSavedPrinter,
       clearAll,
       clearRecent,
       loadRecentDoc,

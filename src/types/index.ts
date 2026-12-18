@@ -142,6 +142,10 @@ export interface PrinterInfo {
   capabilities: PrinterCapabilities;
 }
 
+export interface SavedPrinter extends PrinterInfo {
+  lastConnectedAt: number;
+}
+
 export interface XeroxAndroidBridge {
   isAvailable(): boolean;
   getConnectedUsbPrinters(): string; // JSON array of PrinterInfo

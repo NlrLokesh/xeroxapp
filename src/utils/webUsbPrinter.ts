@@ -52,10 +52,16 @@ export interface WebUsbDevice {
   transferOut(endpointNumber: number, data: BufferSource): Promise<{ status: string; bytesWritten: number }>;
 }
 
+export interface WebUsbConnectionEvent {
+  device: WebUsbDevice;
+}
+
 export interface WebUsbNavigator {
   usb: {
     getDevices: () => Promise<WebUsbDevice[]>;
     requestDevice: (opts: { filters: Array<{ vendorId?: number; classCode?: number }> }) => Promise<WebUsbDevice>;
+    addEventListener: (type: 'connect' | 'disconnect', listener: (event: WebUsbConnectionEvent) => void) => void;
+    removeEventListener: (type: 'connect' | 'disconnect', listener: (event: WebUsbConnectionEvent) => void) => void;
   };
 }
 
@@ -238,6 +244,92 @@ export async function findAuthorizedWebUsbDevice(printerId: string): Promise<Web
   if (typeof navigator === 'undefined' || !('usb' in navigator)) return null;
   const devices = await (navigator as unknown as WebUsbNavigator).usb.getDevices();
   return devices.find(d => `webusb-${d.vendorId}-${d.productId}` === printerId) ?? null;
+}
+
+/**
+ * Waits for an authorized WebUSB printer to become available and probes it over IEEE 1284.
+ * Never simulates a connection: returns the real probed PrinterInfo, or null if aborted/timed out.
+ */
+export async function waitAndConnectWebUsbPrinter(
+  printer: PrinterInfo,
+  options: {
+    signal: AbortSignal;
+    timeoutMs?: number;
+    onStatus?: (msg: string) => void;
+  }
+): Promise<PrinterInfo | null> {
+  if (typeof navigator === 'undefined' || !('usb' in navigator)) return null;
+  const { signal, timeoutMs = 25000, onStatus } = options;
+  const usb = (navigator as unknown as WebUsbNavigator).usb;
+  const deadline = Date.now() + timeoutMs;
+
+  const sleep = (ms: number) =>
+    new Promise<void>(resolve => {
+      if (signal.aborted) {
+        resolve();
+        return;
+      }
+      const timer = window.setTimeout(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      const onAbort = () => {
+        window.clearTimeout(timer);
+        resolve();
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+
+  let arrivedDevice: WebUsbDevice | null = null;
+  let lastDetectedFallback: PrinterInfo | null = null;
+  let waitingNotified = false;
+
+  const onConnect = (event: WebUsbConnectionEvent) => {
+    const devId = `webusb-${event.device.vendorId}-${event.device.productId}`;
+    if (devId === printer.id) {
+      arrivedDevice = event.device;
+    }
+  };
+
+  usb.addEventListener('connect', onConnect);
+  try {
+    while (!signal.aborted && Date.now() < deadline) {
+      const device = arrivedDevice ?? await findAuthorizedWebUsbDevice(printer.id);
+      if (signal.aborted) return null;
+
+      if (device) {
+        arrivedDevice = null;
+        onStatus?.(`Verifying ${printer.name}…`);
+        const probed = await probeWebUsbPrinter(device);
+        if (signal.aborted) return null;
+
+        const isClaimFailure =
+          probed.status === 'detected' &&
+          Boolean(probed.compatibilityWarning?.includes('could not claim the USB interface'));
+
+        if (probed.status === 'ready' || !isClaimFailure) {
+          return probed;
+        }
+
+        // Transient claim failure (e.g., printer waking up): keep retrying until timeout
+        lastDetectedFallback = probed;
+        onStatus?.(`Printer found — waiting for USB interface to be free…`);
+        await sleep(1200);
+        continue;
+      }
+
+      if (!waitingNotified) {
+        waitingNotified = true;
+        onStatus?.(`Waiting for ${printer.name}… Plug in USB cable or power on printer`);
+      }
+
+      await sleep(1000);
+    }
+
+    return signal.aborted ? null : lastDetectedFallback;
+  } finally {
+    usb.removeEventListener('connect', onConnect);
+  }
 }
 
 /**

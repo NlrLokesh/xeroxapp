@@ -1,8 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Usb, Search, CheckCircle, XCircle, AlertCircle,
-  Printer, TestTube, ChevronRight, Smartphone, ShieldAlert
+  Printer, TestTube, ChevronRight, Smartphone, ShieldAlert,
+  Loader2, Trash2, X, Bookmark
 } from 'lucide-react';
 import { useSettings } from '../contexts/SettingsContext';
 import { useDocument } from '../contexts/DocumentContext';
@@ -12,6 +13,8 @@ import { cn } from '../utils/helpers';
 import {
   probeWebUsbPrinter,
   sendWebUsbTestPage,
+  waitAndConnectWebUsbPrinter,
+  WebUsbConnectionEvent,
   WebUsbDevice,
   WebUsbNavigator,
 } from '../utils/webUsbPrinter';
@@ -37,16 +40,30 @@ const SYSTEM_PRINT_OPTION: PrinterInfo = {
 export default function PrinterPage() {
   const navigate = useNavigate();
   const { settings } = useSettings();
-  const { connectedPrinter, setConnectedPrinter } = useDocument();
+  const {
+    connectedPrinter,
+    setConnectedPrinter,
+    savedPrinters,
+    removeSavedPrinter,
+  } = useDocument();
   const { printerSettingsVisibility: v } = settings;
 
   const [scanning, setScanning] = useState(false);
   const [detectedPrinters, setDetectedPrinters] = useState<PrinterInfo[]>([]);
   const [scanNote, setScanNote] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [connectingPrinterId, setConnectingPrinterId] = useState<string | null>(null);
+  const [connectHint, setConnectHint] = useState<string | null>(null);
+  const connectAbortRef = useRef<AbortController | null>(null);
 
   const webUsbAvailable = typeof navigator !== 'undefined' && 'usb' in navigator;
   const androidBridgeAvailable = typeof window !== 'undefined' && !!window.XeroxAndroidBridge?.isAvailable();
+
+  useEffect(() => {
+    return () => {
+      connectAbortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     // Load previously authorized WebUSB devices or Android USB devices on mount
@@ -58,15 +75,47 @@ export default function PrinterPage() {
       } catch {
         // ignore parse errors
       }
-    } else if (webUsbAvailable) {
-      (navigator as unknown as WebUsbNavigator).usb.getDevices().then(async devices => {
-        if (devices.length > 0) {
-          const probed = await Promise.all(devices.map(d => probeWebUsbPrinter(d)));
-          setDetectedPrinters(probed);
-        }
-      }).catch(() => {});
+      return;
+    }
+
+    if (webUsbAvailable) {
+      const usb = (navigator as unknown as WebUsbNavigator).usb;
+      const refreshAuthorized = () => {
+        usb.getDevices().then(async devices => {
+          if (devices.length > 0) {
+            const probed = await Promise.all(devices.map(d => probeWebUsbPrinter(d)));
+            setDetectedPrinters(probed);
+          } else {
+            setDetectedPrinters([]);
+          }
+        }).catch(() => {});
+      };
+      refreshAuthorized();
+
+      const onConnect = async (event: WebUsbConnectionEvent) => {
+        const probed = await probeWebUsbPrinter(event.device);
+        setDetectedPrinters(prev => [probed, ...prev.filter(p => p.id !== probed.id)]);
+      };
+      const onDisconnect = (event: WebUsbConnectionEvent) => {
+        const disconnectedId = `webusb-${event.device.vendorId}-${event.device.productId}`;
+        setDetectedPrinters(prev => prev.filter(p => p.id !== disconnectedId));
+      };
+
+      usb.addEventListener('connect', onConnect);
+      usb.addEventListener('disconnect', onDisconnect);
+      return () => {
+        usb.removeEventListener('connect', onConnect);
+        usb.removeEventListener('disconnect', onDisconnect);
+      };
     }
   }, [androidBridgeAvailable, webUsbAvailable]);
+
+  const cancelConnecting = () => {
+    connectAbortRef.current?.abort();
+    connectAbortRef.current = null;
+    setConnectingPrinterId(null);
+    setConnectHint(null);
+  };
 
   const scanForPrinters = async () => {
     setScanning(true);
@@ -118,32 +167,137 @@ export default function PrinterPage() {
   };
 
   const selectPrinter = async (printer: PrinterInfo) => {
+    cancelConnecting();
     setTestResult(null);
+    setScanNote(null);
+
+    if (printer.connectionType === 'system-print') {
+      setConnectedPrinter(printer);
+      return;
+    }
+
     if (printer.connectionType === 'android-usb' && window.XeroxAndroidBridge) {
-      if (printer.status === 'permission-required') {
-        const granted = window.XeroxAndroidBridge.requestUsbPermission(printer.id);
-        if (!granted) {
-          setScanNote('Android USB permission dialog opened. Grant permission and scan again.');
-          return;
+      const bridge = window.XeroxAndroidBridge;
+      const controller = new AbortController();
+      connectAbortRef.current = controller;
+      setConnectingPrinterId(printer.id);
+      setConnectHint(`Connecting to ${printer.name}…`);
+
+      try {
+        const deadline = Date.now() + 15000;
+        let requestedPermission = false;
+
+        while (!controller.signal.aborted && Date.now() < deadline) {
+          const list = JSON.parse(bridge.getConnectedUsbPrinters()) as PrinterInfo[];
+          setDetectedPrinters(list);
+          const match = list.find(p => p.id === printer.id);
+
+          if (match) {
+            if (match.status === 'permission-required') {
+              if (!requestedPermission) {
+                requestedPermission = true;
+                setConnectHint('Waiting for Android USB permission…');
+                bridge.requestUsbPermission(match.id);
+              }
+            } else {
+              try {
+                const probeRaw = bridge.probePrinterProtocol(match.id);
+                const probed = JSON.parse(probeRaw) as PrinterInfo;
+                if (!controller.signal.aborted) {
+                  setConnectedPrinter(probed);
+                  setConnectingPrinterId(null);
+                  setConnectHint(null);
+                }
+                return;
+              } catch {
+                if (!controller.signal.aborted) {
+                  setConnectedPrinter(match);
+                  setConnectingPrinterId(null);
+                  setConnectHint(null);
+                }
+                return;
+              }
+            }
+          } else {
+            setConnectHint(`Waiting for ${printer.name}… Plug in USB cable or power on printer`);
+          }
+
+          await new Promise<void>(resolve => {
+            const t = window.setTimeout(resolve, 1000);
+            controller.signal.addEventListener('abort', () => {
+              window.clearTimeout(t);
+              resolve();
+            }, { once: true });
+          });
+        }
+
+        if (!controller.signal.aborted) {
+          setConnectingPrinterId(null);
+          setConnectHint(null);
+          setScanNote(`Could not connect to ${printer.name}. Check the USB OTG cable, permission dialog, and printer power.`);
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          setConnectingPrinterId(null);
+          setConnectHint(null);
+          setScanNote(`Failed to connect to ${printer.name}.`);
+        }
+      } finally {
+        if (connectAbortRef.current === controller) {
+          connectAbortRef.current = null;
         }
       }
+      return;
+    }
+
+    if (printer.connectionType === 'webusb') {
+      const controller = new AbortController();
+      connectAbortRef.current = controller;
+      setConnectingPrinterId(printer.id);
+      setConnectHint(`Connecting to ${printer.name}…`);
+
       try {
-        const probeRaw = window.XeroxAndroidBridge.probePrinterProtocol(printer.id);
-        const probed = JSON.parse(probeRaw) as PrinterInfo;
-        setConnectedPrinter(probed);
-        return;
-      } catch {
-        setConnectedPrinter(printer);
-        return;
+        const probed = await waitAndConnectWebUsbPrinter(printer, {
+          signal: controller.signal,
+          timeoutMs: 25000,
+          onStatus: msg => {
+            if (!controller.signal.aborted) setConnectHint(msg);
+          },
+        });
+        if (controller.signal.aborted) return;
+
+        if (probed) {
+          setDetectedPrinters(prev => [probed, ...prev.filter(p => p.id !== probed.id)]);
+          setConnectedPrinter(probed);
+          setConnectingPrinterId(null);
+          setConnectHint(null);
+        } else {
+          setConnectingPrinterId(null);
+          setConnectHint(null);
+          setScanNote(
+            `Could not connect to ${printer.name}. Check the USB OTG cable and printer power, or tap "Detect USB Printer" to re-authorize.`
+          );
+        }
+      } finally {
+        if (connectAbortRef.current === controller) {
+          connectAbortRef.current = null;
+        }
       }
+      return;
     }
 
     setConnectedPrinter(printer);
   };
 
   const disconnectPrinter = () => {
+    cancelConnecting();
     setConnectedPrinter(null);
     setTestResult(null);
+  };
+
+  const handleRemoveSaved = (printerId: string) => {
+    if (connectingPrinterId === printerId) cancelConnecting();
+    removeSavedPrinter(printerId);
   };
 
   const runConnectionTest = async () => {
@@ -219,48 +373,76 @@ export default function PrinterPage() {
         )}
 
         {/* Connected Status */}
-        {v.connectionStatus && (
-          <div className={cn(
-            'glass-card p-4 flex items-center gap-4',
-            connectedPrinter?.status === 'ready'
-              ? 'border-green-500/30 bg-green-500/5'
-              : connectedPrinter
-                ? 'border-amber-500/30 bg-amber-500/5'
-                : 'border-white/5'
-          )}>
+        {v.connectionStatus && (() => {
+          const connectingPrinter = connectingPrinterId
+            ? [...savedPrinters, ...detectedPrinters].find(p => p.id === connectingPrinterId)
+            : null;
+          return (
             <div className={cn(
-              'w-12 h-12 rounded-xl flex items-center justify-center flex-shrink-0',
-              connectedPrinter?.status === 'ready' ? 'bg-green-500/15' : 'bg-white/5'
-            )}>
-              <Printer size={24} className={
-                connectedPrinter?.status === 'ready'
-                  ? 'text-green-400'
+              'glass-card p-4 flex items-center gap-4 transition-colors',
+              connectingPrinter
+                ? 'border-cyan-500/40 bg-cyan-500/5'
+                : connectedPrinter?.status === 'ready'
+                  ? 'border-green-500/30 bg-green-500/5'
                   : connectedPrinter
-                    ? 'text-amber-400'
-                    : 'text-slate-500'
-              } />
-            </div>
-            <div className="flex-1 min-w-0">
-              <p className="text-sm font-semibold text-white truncate">
-                {connectedPrinter ? connectedPrinter.name : 'No printer selected'}
-              </p>
-              <p className="text-xs text-slate-400">
-                {connectedPrinter ? (
-                  connectedPrinter.status === 'ready'
-                    ? `● Ready · ${connectedPrinter.connectionType.toUpperCase()}`
-                    : `● Detected only (${connectedPrinter.status}) · Direct print unverified`
+                    ? 'border-amber-500/30 bg-amber-500/5'
+                    : 'border-white/5'
+            )}>
+              <div className={cn(
+                'w-12 h-12 rounded-xl flex items-center justify-center flex-shrink-0',
+                connectingPrinter
+                  ? 'bg-cyan-500/15'
+                  : connectedPrinter?.status === 'ready'
+                    ? 'bg-green-500/15'
+                    : 'bg-white/5'
+              )}>
+                {connectingPrinter ? (
+                  <Loader2 size={24} className="text-cyan-400 animate-spin" />
                 ) : (
-                  'Detect USB device or choose OS Print Service'
+                  <Printer size={24} className={
+                    connectedPrinter?.status === 'ready'
+                      ? 'text-green-400'
+                      : connectedPrinter
+                        ? 'text-amber-400'
+                        : 'text-slate-500'
+                  } />
                 )}
-              </p>
+              </div>
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-semibold text-white truncate">
+                  {connectingPrinter
+                    ? connectingPrinter.name
+                    : connectedPrinter
+                      ? connectedPrinter.name
+                      : 'No printer selected'}
+                </p>
+                <p className="text-xs text-slate-400 truncate">
+                  {connectingPrinter ? (
+                    connectHint || 'Connecting…'
+                  ) : connectedPrinter ? (
+                    connectedPrinter.status === 'ready'
+                      ? `● Ready · ${connectedPrinter.connectionType.toUpperCase()}`
+                      : `● Detected only (${connectedPrinter.status}) · Direct print unverified`
+                  ) : (
+                    'Detect USB device, tap a saved printer, or choose OS Print Service'
+                  )}
+                </p>
+              </div>
+              {connectingPrinter ? (
+                <button
+                  onClick={cancelConnecting}
+                  className="text-xs text-slate-400 hover:text-white font-medium flex-shrink-0"
+                >
+                  Cancel
+                </button>
+              ) : connectedPrinter ? (
+                <button onClick={disconnectPrinter} className="text-xs text-red-400 hover:text-red-300 font-medium flex-shrink-0">
+                  Disconnect
+                </button>
+              ) : null}
             </div>
-            {connectedPrinter && (
-              <button onClick={disconnectPrinter} className="text-xs text-red-400 hover:text-red-300 font-medium flex-shrink-0">
-                Disconnect
-              </button>
-            )}
-          </div>
-        )}
+          );
+        })()}
 
         {/* Scan USB Button */}
         {v.usbConnection && v.compatibilityDetection && (
@@ -291,66 +473,201 @@ export default function PrinterPage() {
         )}
 
         {/* Printer Selection List */}
-        {v.printerSelection && (
-          <div className="space-y-2">
-            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-              Available Print Targets
-            </p>
+        {v.printerSelection && (() => {
+          const savedIds = new Set(savedPrinters.map(p => p.id));
+          const detectedIds = new Set(detectedPrinters.map(p => p.id));
+          const unsavedDetected = detectedPrinters.filter(p => !savedIds.has(p.id));
 
-            {/* Real OS / Android Print Service Fallback */}
-            <button
-              onClick={() => selectPrinter(SYSTEM_PRINT_OPTION)}
-              className={cn(
-                'w-full glass-card p-4 flex items-center gap-4 text-left transition-all',
-                connectedPrinter?.id === SYSTEM_PRINT_OPTION.id && 'border-green-500/40 bg-green-500/5'
+          return (
+            <div className="space-y-4">
+              {/* Saved Printers (auto-populated whenever any USB printer connects) */}
+              {savedPrinters.length > 0 && (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-1.5">
+                    <Bookmark size={12} className="text-cyan-400" />
+                    <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                      Saved Printers
+                    </p>
+                  </div>
+
+                  {savedPrinters.map(printer => {
+                    const isConnecting = connectingPrinterId === printer.id;
+                    const isConnected = connectedPrinter?.id === printer.id;
+                    const isPluggedIn = detectedIds.has(printer.id);
+
+                    return (
+                      <div
+                        key={printer.id}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => selectPrinter(printer)}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            selectPrinter(printer);
+                          }
+                        }}
+                        className={cn(
+                          'w-full glass-card p-4 flex items-center gap-3 text-left transition-all cursor-pointer',
+                          isConnecting
+                            ? 'border-cyan-500/60 bg-cyan-500/10 animate-pulse'
+                            : isConnected
+                              ? 'border-green-500/40 bg-green-500/5'
+                              : 'hover:border-white/20'
+                        )}
+                      >
+                        <div className={cn(
+                          'w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0',
+                          isConnecting
+                            ? 'bg-cyan-500/20'
+                            : isConnected
+                              ? 'bg-green-500/15'
+                              : 'bg-white/5'
+                        )}>
+                          {isConnecting ? (
+                            <Loader2 size={20} className="text-cyan-400 animate-spin" />
+                          ) : (
+                            <Usb size={20} className={isConnected ? 'text-green-400' : 'text-cyan-400'} />
+                          )}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-sm font-semibold text-white truncate">{printer.name}</p>
+                          <p className={cn(
+                            'text-xs truncate',
+                            isConnecting ? 'text-cyan-300' : isConnected ? 'text-green-400' : 'text-slate-400'
+                          )}>
+                            {isConnecting
+                              ? (connectHint || 'Connecting…')
+                              : isConnected
+                                ? `Connected · ${printer.capabilities.supportedLanguages.join(', ')}`
+                                : isPluggedIn
+                                  ? 'USB Ready · Tap to connect'
+                                  : 'Saved · Tap to reconnect'}
+                          </p>
+                          {!isConnecting && (printer.vendorId || printer.productId) && (
+                            <p className="text-[10px] text-slate-500 truncate mt-0.5">
+                              {printer.vendorId ? `VID:0x${printer.vendorId.toString(16)} ` : ''}
+                              {printer.productId ? `PID:0x${printer.productId.toString(16)}` : ''}
+                            </p>
+                          )}
+                        </div>
+
+                        {isConnecting ? (
+                          <button
+                            type="button"
+                            onClick={e => {
+                              e.stopPropagation();
+                              cancelConnecting();
+                            }}
+                            className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 flex-shrink-0"
+                            aria-label="Cancel connecting"
+                          >
+                            <X size={16} />
+                          </button>
+                        ) : (
+                          <div className="flex items-center gap-1.5 flex-shrink-0">
+                            {isConnected ? (
+                              <CheckCircle size={20} className="text-green-400" />
+                            ) : (
+                              <ChevronRight size={16} className="text-slate-500" />
+                            )}
+                            <button
+                              type="button"
+                              onClick={e => {
+                                e.stopPropagation();
+                                handleRemoveSaved(printer.id);
+                              }}
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-red-400 hover:bg-red-500/10 transition-colors"
+                              aria-label={`Remove ${printer.name} from saved printers`}
+                              title="Remove saved printer"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               )}
-            >
-              <div className="w-10 h-10 rounded-xl bg-green-500/15 flex items-center justify-center flex-shrink-0">
-                <Printer size={20} className="text-green-400" />
-              </div>
-              <div className="flex-1 min-w-0">
-                <p className="text-sm font-semibold text-white">{SYSTEM_PRINT_OPTION.name}</p>
-                <p className="text-xs text-slate-400">
-                  Works with Xerox Print Service Plugin, Mopria, AirPrint & OS USB/Wi-Fi drivers
+
+              {/* Available Print Targets */}
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                  Available Print Targets
                 </p>
-              </div>
-              {connectedPrinter?.id === SYSTEM_PRINT_OPTION.id ? (
-                <CheckCircle size={20} className="text-green-400 flex-shrink-0" />
-              ) : (
-                <ChevronRight size={16} className="text-slate-500 flex-shrink-0" />
-              )}
-            </button>
 
-            {/* Real Detected USB Devices */}
-            {detectedPrinters.map(printer => (
-              <button
-                key={printer.id}
-                onClick={() => selectPrinter(printer)}
-                className={cn(
-                  'w-full glass-card p-4 flex items-center gap-4 text-left transition-all',
-                  connectedPrinter?.id === printer.id && 'border-cyan-500/40 bg-cyan-500/5'
-                )}
-              >
-                <div className="w-10 h-10 rounded-xl bg-white/5 flex items-center justify-center flex-shrink-0">
-                  <Usb size={20} className="text-cyan-400" />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm font-semibold text-white truncate">{printer.name}</p>
-                  <p className="text-xs text-slate-400">
-                    {printer.vendorId ? `VID:0x${printer.vendorId.toString(16)} ` : ''}
-                    {printer.productId ? `PID:0x${printer.productId.toString(16)} · ` : ''}
-                    {printer.capabilities.supportedLanguages.join(', ')}
-                  </p>
-                </div>
-                {connectedPrinter?.id === printer.id ? (
-                  <CheckCircle size={20} className="text-cyan-400 flex-shrink-0" />
-                ) : (
-                  <ChevronRight size={16} className="text-slate-500 flex-shrink-0" />
-                )}
-              </button>
-            ))}
-          </div>
-        )}
+                {/* Real OS / Android Print Service Fallback */}
+                <button
+                  onClick={() => selectPrinter(SYSTEM_PRINT_OPTION)}
+                  className={cn(
+                    'w-full glass-card p-4 flex items-center gap-4 text-left transition-all',
+                    connectedPrinter?.id === SYSTEM_PRINT_OPTION.id && 'border-green-500/40 bg-green-500/5'
+                  )}
+                >
+                  <div className="w-10 h-10 rounded-xl bg-green-500/15 flex items-center justify-center flex-shrink-0">
+                    <Printer size={20} className="text-green-400" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm font-semibold text-white">{SYSTEM_PRINT_OPTION.name}</p>
+                    <p className="text-xs text-slate-400">
+                      Works with Xerox Print Service Plugin, Mopria, AirPrint & OS USB/Wi-Fi drivers
+                    </p>
+                  </div>
+                  {connectedPrinter?.id === SYSTEM_PRINT_OPTION.id ? (
+                    <CheckCircle size={20} className="text-green-400 flex-shrink-0" />
+                  ) : (
+                    <ChevronRight size={16} className="text-slate-500 flex-shrink-0" />
+                  )}
+                </button>
+
+                {/* Real Detected USB Devices not yet in Saved Printers */}
+                {unsavedDetected.map(printer => {
+                  const isConnecting = connectingPrinterId === printer.id;
+                  const isConnected = connectedPrinter?.id === printer.id;
+
+                  return (
+                    <button
+                      key={printer.id}
+                      onClick={() => selectPrinter(printer)}
+                      className={cn(
+                        'w-full glass-card p-4 flex items-center gap-4 text-left transition-all',
+                        isConnecting
+                          ? 'border-cyan-500/60 bg-cyan-500/10 animate-pulse'
+                          : isConnected
+                            ? 'border-cyan-500/40 bg-cyan-500/5'
+                            : 'hover:border-white/20'
+                      )}
+                    >
+                      <div className="w-10 h-10 rounded-xl bg-white/5 flex items-center justify-center flex-shrink-0">
+                        {isConnecting ? (
+                          <Loader2 size={20} className="text-cyan-400 animate-spin" />
+                        ) : (
+                          <Usb size={20} className="text-cyan-400" />
+                        )}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-sm font-semibold text-white truncate">{printer.name}</p>
+                        <p className="text-xs text-slate-400 truncate">
+                          {isConnecting
+                            ? (connectHint || 'Connecting…')
+                            : `${printer.vendorId ? `VID:0x${printer.vendorId.toString(16)} ` : ''}${printer.productId ? `PID:0x${printer.productId.toString(16)} · ` : ''}${printer.capabilities.supportedLanguages.join(', ')}`}
+                        </p>
+                      </div>
+                      {isConnecting ? (
+                        <Loader2 size={18} className="text-cyan-400 animate-spin flex-shrink-0" />
+                      ) : isConnected ? (
+                        <CheckCircle size={20} className="text-cyan-400 flex-shrink-0" />
+                      ) : (
+                        <ChevronRight size={16} className="text-slate-500 flex-shrink-0" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Compatibility Warning */}
         {connectedPrinter?.compatibilityWarning && (

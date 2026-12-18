@@ -1,10 +1,11 @@
 import { openDB, type IDBPDatabase } from 'idb';
-import { DocumentPage, RecentDocument } from '../types';
+import { DocumentPage, PrinterInfo, RecentDocument, SavedPrinter } from '../types';
 
 const DB_NAME = 'xerox-editor-db';
 const DB_VERSION = 1;
 const STORE_TEMP = 'temp_pages';
 const STORE_RECENT = 'recent_docs';
+const SAVED_PRINTERS_KEY = 'xerox-editor-saved-printers';
 
 let dbPromise: Promise<IDBPDatabase> | null = null;
 
@@ -147,4 +148,48 @@ export async function getStorageSummary(): Promise<{
   const settingsBytes = new Blob([settingsStr]).size;
 
   return { usedBytes, quotaBytes, tempCount, recentCount, settingsBytes };
+}
+
+export function loadSavedPrinters(): SavedPrinter[] {
+  try {
+    const raw = localStorage.getItem(SAVED_PRINTERS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return (parsed as SavedPrinter[])
+      .filter(p => p && typeof p.id === 'string' && p.connectionType !== 'system-print')
+      .sort((a, b) => (b.lastConnectedAt ?? 0) - (a.lastConnectedAt ?? 0));
+  } catch {
+    return [];
+  }
+}
+
+export function upsertSavedPrinter(printer: PrinterInfo): SavedPrinter[] {
+  if (printer.connectionType === 'system-print') {
+    return loadSavedPrinters();
+  }
+  const saved: SavedPrinter = {
+    ...printer,
+    // Never persist live 'ready' state across sessions; live probing verifies connection
+    status: 'detected',
+    lastConnectedAt: Date.now(),
+  };
+  const existing = loadSavedPrinters().filter(p => p.id !== saved.id);
+  const next = [saved, ...existing].slice(0, 10);
+  try {
+    localStorage.setItem(SAVED_PRINTERS_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+  return next;
+}
+
+export function deleteSavedPrinter(printerId: string): SavedPrinter[] {
+  const next = loadSavedPrinters().filter(p => p.id !== printerId);
+  try {
+    localStorage.setItem(SAVED_PRINTERS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
 }
