@@ -22,7 +22,11 @@ import {
   upsertSavedPrinter,
   deleteSavedPrinter,
 } from '../utils/storage';
-import type { WebUsbConnectionEvent, WebUsbNavigator } from '../utils/webUsbPrinter';
+import {
+  probeWebUsbPrinter,
+  type WebUsbConnectionEvent,
+  type WebUsbNavigator,
+} from '../utils/webUsbPrinter';
 import { useSettings } from './SettingsContext';
 
 interface DocumentContextType {
@@ -90,16 +94,46 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  // Clear active tick when a connected WebUSB printer is physically unplugged
+  // Auto-connect any already-authorized & plugged-in saved WebUSB printer on startup or USB attach,
+  // and clear the active tick if it is physically unplugged.
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('usb' in navigator)) return;
     const usb = (navigator as unknown as WebUsbNavigator).usb;
+    let active = true;
+
+    const tryAutoConnect = async (candidateDevices?: WebUsbConnectionEvent['device'][]) => {
+      try {
+        const knownSavedIds = new Set(loadSavedPrinters().map(p => p.id));
+        if (knownSavedIds.size === 0) return;
+        const devices = candidateDevices ?? await usb.getDevices();
+        const match = devices.find(d => knownSavedIds.has(`webusb-${d.vendorId}-${d.productId}`));
+        if (!match || !active) return;
+        const probed = await probeWebUsbPrinter(match);
+        if (!active) return;
+        setConnectedPrinterState(prev => (prev && prev.id !== probed.id && prev.status === 'ready' ? prev : probed));
+        setSavedPrinters(upsertSavedPrinter(probed));
+      } catch {
+        // Ignore transient USB probe errors during background auto-connect
+      }
+    };
+
+    tryAutoConnect();
+
+    const handleConnect = (event: WebUsbConnectionEvent) => {
+      void tryAutoConnect([event.device]);
+    };
     const handleDisconnect = (event: WebUsbConnectionEvent) => {
       const disconnectedId = `webusb-${event.device.vendorId}-${event.device.productId}`;
       setConnectedPrinterState(prev => (prev?.id === disconnectedId ? null : prev));
     };
+
+    usb.addEventListener('connect', handleConnect);
     usb.addEventListener('disconnect', handleDisconnect);
-    return () => usb.removeEventListener('disconnect', handleDisconnect);
+    return () => {
+      active = false;
+      usb.removeEventListener('connect', handleConnect);
+      usb.removeEventListener('disconnect', handleDisconnect);
+    };
   }, []);
 
   // Hydrate temp pages & recent docs from IndexedDB
@@ -142,7 +176,6 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
   const addFiles = useCallback(async (files: File[]) => {
     const newPages: DocumentPage[] = [];
     const preset = settings.defaults.defaultEnhancementPreset;
-    const autoBw = settings.editing.blackAndWhite;
 
     for (const file of files) {
       if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
@@ -174,8 +207,9 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
         }
       } else if (file.type.startsWith('image/')) {
         const originalDataUrl = await fileToDataUrl(file);
-        const baseEnh = { ...DEFAULT_ENHANCEMENTS, fadedRecovery: preset, blackAndWhite: autoBw };
-        const dataUrl = (preset !== 'none' || autoBw)
+        // Keep newly uploaded photos clean/fresh; B&W activates automatically on Confirm Crop
+        const baseEnh = { ...DEFAULT_ENHANCEMENTS, fadedRecovery: preset };
+        const dataUrl = preset !== 'none'
           ? await applyEnhancements(originalDataUrl, baseEnh)
           : originalDataUrl;
         newPages.push({
@@ -194,12 +228,13 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
 
     if (newPages.length > 0) {
       setPages(prev => {
+        if (prev.length === 0) setCurrentPageIndex(0);
         const updated = [...prev, ...newPages];
         saveRecentDocument(updated).then(refreshRecent);
         return updated;
       });
     }
-  }, [settings.defaults.defaultEnhancementPreset, settings.editing.blackAndWhite, refreshRecent]);
+  }, [settings.defaults.defaultEnhancementPreset, refreshRecent]);
 
   const removePage = useCallback((id: string) => {
     setPages(prev => {

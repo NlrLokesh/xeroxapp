@@ -10,7 +10,7 @@ import PageHeader from '../components/layout/PageHeader';
 import { cn, computeSheetImageRect, getNUpGrid, PAPER_SIZES_MM } from '../utils/helpers';
 import { DEFAULT_PRINT_SETTINGS, PrintSettings } from '../types';
 import { generatePrintPdf, parsePageRange } from '../utils/pdfUtils';
-import { printViaWebUsb } from '../utils/webUsbPrinter';
+import { findAuthorizedWebUsbDevice, printViaWebUsb, probeWebUsbPrinter } from '../utils/webUsbPrinter';
 
 type PrintStatus = 'idle' | 'printing' | 'success' | 'error';
 
@@ -23,7 +23,7 @@ const MARGIN_PX: Record<PrintSettings['margins'], number> = {
 
 export default function PrintPreviewPage() {
   const navigate = useNavigate();
-  const { pages, printSettings, connectedPrinter } = useDocument();
+  const { pages, printSettings, connectedPrinter, setConnectedPrinter, clearAll } = useDocument();
   const { settings } = useSettings();
   const vis = settings.printSettingsVisibility;
 
@@ -32,6 +32,7 @@ export default function PrintPreviewPage() {
   const [errorMsg, setErrorMsg] = useState('');
   const [sheetIndex, setSheetIndex] = useState(0);
   const [generatingPdf, setGeneratingPdf] = useState(false);
+  const [offerSystemFallback, setOfferSystemFallback] = useState(false);
   const [imgSizes, setImgSizes] = useState<Record<string, { w: number; h: number }>>({});
 
   // Disabled visibility / unsupported hardware options are NEVER sent to the printer
@@ -140,6 +141,7 @@ export default function PrintPreviewPage() {
 
     setPrintStatus('printing');
     setErrorMsg('');
+    setOfferSystemFallback(false);
     setStatusMessage('Preparing print-ready document...');
 
     try {
@@ -197,15 +199,42 @@ export default function PrintPreviewPage() {
         }
         setPrintStatus('error');
         setErrorMsg(res.message);
+        setOfferSystemFallback(true);
         return;
       }
 
-      // Case 4: WebUSB detected printer without PDF/PS/PCL5 (e.g. proprietary SPL/GDI or OS-claimed)
-      // Open the OS / Android Print Service dialog directly instead of blocking the user
+      // Case 4: WebUSB printer selected, but direct print was unverified (e.g. OS claimed USB or GDI/SPL printer)
+      // Re-probe once in case USB interface became free; otherwise ask user transparently instead of jumping away
       if (connectedPrinter?.connectionType === 'webusb') {
-        setStatusMessage('Opening System / Android Print Dialog...');
-        window.print();
-        setPrintStatus('idle');
+        setStatusMessage(`Checking direct USB access for ${connectedPrinter.name}...`);
+        const dev = await findAuthorizedWebUsbDevice(connectedPrinter.id);
+        if (dev) {
+          const reprobed = await probeWebUsbPrinter(dev);
+          setConnectedPrinter(reprobed);
+          if (reprobed.directUsbPrintSupported) {
+            setStatusMessage(`Spooling directly to ${reprobed.name} via USB...`);
+            const res = await printViaWebUsb(reprobed, pages, effectiveSettings);
+            if (res.ok) {
+              setPrintStatus('success');
+              setStatusMessage(res.message);
+              return;
+            }
+            setPrintStatus('error');
+            setErrorMsg(res.message);
+            setOfferSystemFallback(true);
+            return;
+          }
+          setPrintStatus('error');
+          setErrorMsg(
+            reprobed.compatibilityWarning ||
+            'Printer did not verify PDF/PostScript/PCL6/PCL5 over WebUSB.'
+          );
+          setOfferSystemFallback(true);
+          return;
+        }
+        setPrintStatus('error');
+        setErrorMsg(`${connectedPrinter.name} is disconnected. Plug in the USB OTG cable or reconnect on the Connect tab.`);
+        setOfferSystemFallback(true);
         return;
       }
 
@@ -234,12 +263,26 @@ export default function PrintPreviewPage() {
           <CheckCircle size={40} className="text-green-400" />
         </div>
         <h2 className="text-2xl font-bold text-white mb-2">Print Job Submitted</h2>
-        <p className="text-slate-400 text-center mb-8">
+        <p className="text-slate-400 text-center mb-8 max-w-sm">
           {statusMessage || `Sent to ${connectedPrinter?.name || 'System Print'}`}
         </p>
-        <button onClick={() => navigate('/')} className="btn-primary px-10 py-3">
-          Back to Home
-        </button>
+        <div className="flex flex-col sm:flex-row gap-3 w-full max-w-xs">
+          <button
+            onClick={async () => {
+              await clearAll();
+              navigate('/');
+            }}
+            className="btn-primary flex-1 py-3 text-sm"
+          >
+            Start New Xerox
+          </button>
+          <button
+            onClick={() => navigate('/')}
+            className="btn-secondary flex-1 py-3 text-sm"
+          >
+            Keep Pages
+          </button>
+        </div>
       </div>
     );
   }
@@ -418,14 +461,24 @@ export default function PrintPreviewPage() {
               {errorMsg && (
                 <div className="glass-card p-4 border-red-500/30 bg-red-500/5 flex items-start gap-3">
                   <AlertTriangle size={18} className="text-red-400 flex-shrink-0 mt-0.5" />
-                  <div>
+                  <div className="space-y-2 flex-1">
                     <p className="text-xs text-red-300">{errorMsg}</p>
-                    <button
-                      onClick={() => { setPrintStatus('idle'); setErrorMsg(''); }}
-                      className="text-xs text-cyan-400 mt-1.5 flex items-center gap-1 hover:text-cyan-300"
-                    >
-                      <RotateCcw size={12} /> Dismiss & retry
-                    </button>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <button
+                        onClick={() => { setPrintStatus('idle'); setErrorMsg(''); setOfferSystemFallback(false); }}
+                        className="text-xs text-cyan-400 flex items-center gap-1 hover:text-cyan-300"
+                      >
+                        <RotateCcw size={12} /> Dismiss & retry
+                      </button>
+                      {offerSystemFallback && (
+                        <button
+                          onClick={() => window.print()}
+                          className="text-xs font-semibold text-amber-300 hover:text-amber-200 underline underline-offset-2"
+                        >
+                          Use System / Android Print instead
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               )}

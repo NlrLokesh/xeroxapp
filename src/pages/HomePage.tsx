@@ -4,7 +4,7 @@ import { useDropzone } from 'react-dropzone';
 import {
   Upload, Camera, FolderOpen, FilePlus, ArrowUp, ArrowDown,
   X, Image, Layers, AlertCircle, Download, Scan, Settings,
-  Clock, Wifi, WifiOff, ChevronDown, ChevronRight, Sliders
+  Clock, Wifi, WifiOff, ChevronDown, ChevronRight, Sliders, Trash2
 } from 'lucide-react';
 import { useSettings } from '../contexts/SettingsContext';
 import { useDocument } from '../contexts/DocumentContext';
@@ -14,7 +14,7 @@ import { mergeDocumentsToPdf } from '../utils/pdfUtils';
 export default function HomePage() {
   const navigate = useNavigate();
   const { settings } = useSettings();
-  const { pages, addFiles, removePage, movePage, connectedPrinter, recentDocuments, loadRecentDoc } = useDocument();
+  const { pages, addFiles, removePage, movePage, clearAll, connectedPrinter, recentDocuments, loadRecentDoc } = useDocument();
   const { upload, homeScreen, printerSettingsVisibility } = settings;
 
   const [loading, setLoading] = useState(false);
@@ -266,6 +266,14 @@ export default function HomePage() {
                   >
                     <FilePlus size={12} />
                     Add more
+                  </button>
+                  <button
+                    onClick={clearAll}
+                    className="flex items-center gap-1 text-xs text-red-400/80 hover:text-red-300"
+                    title="Clear current pages"
+                  >
+                    <Trash2 size={12} />
+                    Clear
                   </button>
                 </div>
               </div>

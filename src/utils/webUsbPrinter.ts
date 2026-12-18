@@ -354,7 +354,11 @@ async function writeBytesToWebUsb(device: WebUsbDevice, bytes: Uint8Array): Prom
       const slice = bytes.slice(offset, Math.min(bytes.length, offset + CHUNK));
       const res = await device.transferOut(ep.outEndpointNumber, slice as unknown as BufferSource);
       if (res.status !== 'ok') {
-        throw new Error(`USB transferOut status: ${res.status}`);
+        throw new Error(
+          res.status === 'stall'
+            ? 'USB printer endpoint stalled. Check cable, power, and paper tray.'
+            : `USB transferOut status: ${res.status}`
+        );
       }
     }
   } finally {
@@ -479,7 +483,10 @@ function buildPcl5Job(canvases: HTMLCanvasElement[], settings: PrintSettings): U
   const parts: Uint8Array[] = [];
   const enc = new TextEncoder();
 
-  parts.push(enc.encode(`\x1bE\x1b&l${paperCode[settings.paperSize] ?? 26}A\x1b&l${orientCode}O\x1b&l0E`));
+  const duplexCode = settings.printSides === 'double'
+    ? (settings.duplexBinding === 'shortEdge' ? 2 : 1)
+    : 0;
+  parts.push(enc.encode(`\x1bE\x1b&l${paperCode[settings.paperSize] ?? 26}A\x1b&l${orientCode}O\x1b&l${duplexCode}S\x1b&l0E`));
 
   for (let c = 0; c < copies; c++) {
     for (const canvas of canvases) {
@@ -588,10 +595,13 @@ function buildPcl6Job(canvases: HTMLCanvasElement[], settings: PrintSettings): U
     new Uint8Array([0xd1, ...u16le(x), ...u16le(y), 0xf8, attr]);
   const op = (code: number) => new Uint8Array([code]);
 
-  // PJL enter PCL-XL
+  // PJL enter PCL-XL (include hardware duplex directives when double-sided is selected)
+  const pjlDuplex = settings.printSides === 'double'
+    ? `@PJL SET DUPLEX=ON\r\n@PJL SET BINDING=${settings.duplexBinding === 'shortEdge' ? 'SHORTEDGE' : 'LONGEDGE'}\r\n`
+    : `@PJL SET DUPLEX=OFF\r\n`;
   chunks.push(
     enc.encode(
-      `\x1b%-12345X@PJL JOB NAME="XeroxEditor"\r\n@PJL SET RESOLUTION=600\r\n@PJL ENTER LANGUAGE=PCLXL\r\n` +
+      `\x1b%-12345X@PJL JOB NAME="XeroxEditor"\r\n@PJL SET RESOLUTION=600\r\n${pjlDuplex}@PJL ENTER LANGUAGE=PCLXL\r\n` +
       `) HP-PCL XL;2;0;Comment XeroxEditor\n`
     )
   );
