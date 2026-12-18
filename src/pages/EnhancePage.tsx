@@ -2,24 +2,23 @@ import React, { useState, useCallback, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   RotateCcw, RotateCw, Maximize2, Undo2, Redo2,
-  RefreshCw, ChevronLeft, ChevronRight, ChevronDown, ArrowRight,
+  RefreshCw, ChevronLeft, ChevronRight, ArrowRight,
   Sun, Contrast, Eye, Droplets, Eraser, Wind, Sparkles,
-  Layers, Crop, Scan, Scale, Check, X, Contrast as BwIcon,
+  Layers, Crop, Scale, Check, X, Contrast as BwIcon,
   type LucideIcon
 } from 'lucide-react';
 import { useSettings } from '../contexts/SettingsContext';
 import { useDocument } from '../contexts/DocumentContext';
 import PageHeader from '../components/layout/PageHeader';
 import CropEditor from '../components/edit/CropEditor';
-import { cn, dataUrlToImage } from '../utils/helpers';
+import { cn } from '../utils/helpers';
 import {
   CropCorners,
   CropPreset,
   ImageEnhancements,
   DEFAULT_ENHANCEMENTS,
-  DocumentPage
 } from '../types';
-import { applyEnhancements, cornersForPreset, detectDocumentBounds } from '../utils/imageProcessing';
+import { applyEnhancements } from '../utils/imageProcessing';
 
 const INITIAL_CORNERS: CropCorners = [
   { x: 0.03, y: 0.03 },
@@ -46,12 +45,8 @@ export default function EnhancePage() {
   // Interactive crop state
   const [draftCorners, setDraftCorners] = useState<CropCorners>(INITIAL_CORNERS);
   const [activePreset, setActivePreset] = useState<CropPreset>('free');
-  const [customRatioW, setCustomRatioW] = useState<string>('4');
-  const [customRatioH, setCustomRatioH] = useState<string>('5');
   const [isEditingCrop, setIsEditingCrop] = useState(false);
   const [cropDirty, setCropDirty] = useState(false);
-  const [showCropOptions, setShowCropOptions] = useState(false);
-  const [imgDims, setImgDims] = useState<{ w: number; h: number }>({ w: 1000, h: 1400 });
 
   const anyCropBarEnabled =
     editing.manualCrop || editing.autoCrop || editing.squareCrop ||
@@ -64,18 +59,10 @@ export default function EnhancePage() {
       setHistoryIndex(0);
       setDraftCorners(currentPage.enhancements.cropCorners ?? INITIAL_CORNERS);
       setActivePreset(currentPage.enhancements.cropPreset ?? 'free');
-      if (currentPage.enhancements.customCropRatio) {
-        setCustomRatioW(String(currentPage.enhancements.customCropRatio.w));
-        setCustomRatioH(String(currentPage.enhancements.customCropRatio.h));
-      }
       setCropDirty(false);
       // Automatically show interactive crop bars on entering Edit for uncropped pages
       setIsEditingCrop(anyCropBarEnabled && !currentPage.enhancements.cropCorners);
       setShowComparison(false);
-
-      dataUrlToImage(currentPage.originalDataUrl)
-        .then(img => setImgDims({ w: img.naturalWidth || 1000, h: img.naturalHeight || 1400 }))
-        .catch(() => { });
     }
     // Intentionally re-initialize editor history and crop draft only when switching pages
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -91,11 +78,6 @@ export default function EnhancePage() {
     editing.brightness || editing.contrast || editing.exposure || editing.sharpness ||
     editing.noiseReduction || editing.shadowRemoval || editing.backgroundCleaning ||
     editing.grayscale || editing.scaling;
-
-  const anyCropVisible =
-    editing.manualCrop || editing.autoCrop || editing.squareCrop ||
-    editing.portraitCrop || editing.landscapeCrop || editing.a4Crop ||
-    editing.customCrop || editing.resize;
 
   useEffect(() => {
     if (!anyAdjustVisible && editing.fadedPhotoRecovery && enhanceTab === 'adjust') {
@@ -185,40 +167,9 @@ export default function EnhancePage() {
     await applyAndSave(autoEnh, true);
   };
 
-  const handleAutoCrop = async () => {
-    if (!currentPage) return;
-    setProcessing(true);
-    try {
-      const detected = await detectDocumentBounds(currentPage.originalDataUrl);
-      setActivePreset('free');
-      setDraftCorners(detected);
-      setCropDirty(true);
-      setShowComparison(false);
-      setIsEditingCrop(true);
-    } finally {
-      setProcessing(false);
-    }
-  };
-
   const handleDraftCornersChange = (nextCorners: CropCorners) => {
     setDraftCorners(nextCorners);
     setCropDirty(true);
-  };
-
-  const handleSelectCropPreset = (preset: CropPreset) => {
-    setActivePreset(preset);
-    const customRatio = {
-      w: Math.max(0.1, Number(customRatioW) || 1),
-      h: Math.max(0.1, Number(customRatioH) || 1),
-    };
-    if (preset === 'free' && enhancements.cropCorners) {
-      setDraftCorners(enhancements.cropCorners);
-    } else {
-      setDraftCorners(cornersForPreset(preset, imgDims.w, imgDims.h, customRatio));
-    }
-    setCropDirty(true);
-    setShowComparison(false);
-    setIsEditingCrop(true);
   };
 
   const handleConfirmCrop = async () => {
@@ -226,9 +177,8 @@ export default function EnhancePage() {
       ...enhancements,
       cropCorners: draftCorners,
       cropPreset: activePreset,
-      customCropRatio: activePreset === 'custom'
-        ? { w: Math.max(0.1, Number(customRatioW) || 1), h: Math.max(0.1, Number(customRatioH) || 1) }
-        : enhancements.customCropRatio,
+      // Automatically activate Black & White on crop confirmation (can be toggled off anytime)
+      blackAndWhite: editing.blackAndWhite ? true : enhancements.blackAndWhite,
     };
     setCropDirty(false);
     setIsEditingCrop(false);
@@ -502,138 +452,63 @@ export default function EnhancePage() {
             </div>
           )}
 
-          {/* B. Primary Row: Horizontal Crop card on left + Rotate icons on right */}
-          {(anyCropVisible || editing.rotation) && (
-            <div className="space-y-2">
-              <div className="flex items-stretch gap-2">
-                {anyCropVisible && (() => {
-                  const presetCount = [
-                    editing.manualCrop,
-                    editing.squareCrop,
-                    editing.portraitCrop,
-                    editing.landscapeCrop,
-                    editing.a4Crop,
-                    editing.customCrop,
-                  ].filter(Boolean).length;
-                  const hasExtraDrawer = presetCount > 1 || editing.autoCrop || editing.resize || !!currentPage.enhancements.cropCorners;
-                  const presetLabel = activePreset === 'free' ? 'Free' : activePreset.toUpperCase();
-
-                  return (
-                    <div
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => {
-                        if (anyCropBarEnabled) {
-                          setShowComparison(false);
-                          setIsEditingCrop(prev => !prev);
-                        } else if (hasExtraDrawer) {
-                          setShowCropOptions(o => !o);
-                        }
-                      }}
-                      onKeyDown={e => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          if (anyCropBarEnabled) {
-                            setShowComparison(false);
-                            setIsEditingCrop(prev => !prev);
-                          } else if (hasExtraDrawer) {
-                            setShowCropOptions(o => !o);
-                          }
-                        }
-                      }}
-                      aria-label="Toggle crop mode"
-                      className={cn(
-                        'flex-1 min-w-0 glass-card px-3 py-2 flex items-center justify-between gap-2 cursor-pointer transition-all active:scale-[0.99]',
-                        isEditingCrop
-                          ? 'border-cyan-500/45 bg-cyan-500/10'
-                          : 'hover:border-white/20'
-                      )}
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div className={cn(
-                          'w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 transition-colors',
-                          isEditingCrop ? 'bg-cyan-500/25 text-cyan-400' : 'bg-white/5 text-slate-300'
-                        )}>
-                          <Crop size={17} />
-                        </div>
-                        <div className="min-w-0">
-                          <p className="text-xs font-bold text-white leading-tight">Crop</p>
-                          <p className="text-[10px] text-slate-400 truncate">
-                            {isEditingCrop
-                              ? `${presetLabel} · Drag lines or corners`
-                              : currentPage.enhancements.cropCorners
-                                ? `${presetLabel} cropped · Tap to adjust`
-                                : 'Tap to adjust crop area'}
-                          </p>
-                        </div>
-                      </div>
-
-                      {hasExtraDrawer && (
-                        <button
-                          type="button"
-                          onClick={e => {
-                            e.stopPropagation();
-                            setShowCropOptions(o => !o);
-                          }}
-                          className={cn(
-                            'flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-semibold border transition-colors flex-shrink-0',
-                            showCropOptions
-                              ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-300'
-                              : 'bg-white/5 border-white/10 text-slate-300 hover:text-white'
-                          )}
-                          aria-label="Crop options and presets"
-                          aria-expanded={showCropOptions}
-                        >
-                          <span>Options</span>
-                          <ChevronDown size={12} className={cn('transition-transform', showCropOptions && 'rotate-180')} />
-                        </button>
-                      )}
-                    </div>
-                  );
-                })()}
-
-                {editing.rotation && (
-                  <div className="flex items-center gap-1.5 flex-shrink-0 ml-auto">
-                    <button
-                      onClick={() => handleRotate('left')}
-                      className="btn-icon w-11 h-full min-h-[48px] rounded-2xl"
-                      title="Rotate Left"
-                      aria-label="Rotate Left"
-                    >
-                      <RotateCcw size={17} />
-                    </button>
-                    <button
-                      onClick={() => handleRotate('right')}
-                      className="btn-icon w-11 h-full min-h-[48px] rounded-2xl"
-                      title="Rotate Right"
-                      aria-label="Rotate Right"
-                    >
-                      <RotateCw size={17} />
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Expanded single-location crop presets / auto detect / resize drawer */}
-              {anyCropVisible && showCropOptions && (
-                <CropSectionPanel
-                  page={currentPage}
-                  editing={editing}
-                  isEditingCrop={isEditingCrop}
-                  activePreset={activePreset}
-                  customRatioW={customRatioW}
-                  customRatioH={customRatioH}
-                  onChangeCustomRatioW={setCustomRatioW}
-                  onChangeCustomRatioH={setCustomRatioH}
-                  onSelectPreset={handleSelectCropPreset}
-                  onAutoCrop={handleAutoCrop}
-                  onStartCrop={() => {
+          {/* B. Primary Row: Clean horizontal Crop button on left + Rotate icons on right */}
+          {(anyCropBarEnabled || editing.rotation) && (
+            <div className="flex items-stretch gap-2">
+              {anyCropBarEnabled && (
+                <button
+                  type="button"
+                  onClick={() => {
                     setShowComparison(false);
-                    setIsEditingCrop(true);
+                    setIsEditingCrop(prev => !prev);
                   }}
-                  onResetCrop={handleResetCropToOriginal}
-                  onResize={(w, h) => applyAndSave({ ...enhancements, resizeWidth: w, resizeHeight: h }, true)}
-                />
+                  aria-label="Toggle crop mode"
+                  aria-pressed={isEditingCrop}
+                  className={cn(
+                    'flex-1 min-w-0 glass-card px-3 py-2 flex items-center gap-2.5 text-left transition-all active:scale-[0.99]',
+                    isEditingCrop
+                      ? 'border-cyan-500/45 bg-cyan-500/10'
+                      : 'hover:border-white/20'
+                  )}
+                >
+                  <div className={cn(
+                    'w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 transition-colors',
+                    isEditingCrop ? 'bg-cyan-500/25 text-cyan-400' : 'bg-white/5 text-slate-300'
+                  )}>
+                    <Crop size={17} />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-bold text-white leading-tight">Crop</p>
+                    <p className="text-[10px] text-slate-400 truncate">
+                      {isEditingCrop
+                        ? 'Drag lines or corners on preview'
+                        : currentPage.enhancements.cropCorners
+                          ? 'Cropped · Tap to adjust area'
+                          : 'Tap to adjust crop area'}
+                    </p>
+                  </div>
+                </button>
+              )}
+
+              {editing.rotation && (
+                <div className="flex items-center gap-1.5 flex-shrink-0 ml-auto">
+                  <button
+                    onClick={() => handleRotate('left')}
+                    className="btn-icon w-11 h-full min-h-[48px] rounded-2xl"
+                    title="Rotate Left"
+                    aria-label="Rotate Left"
+                  >
+                    <RotateCcw size={17} />
+                  </button>
+                  <button
+                    onClick={() => handleRotate('right')}
+                    className="btn-icon w-11 h-full min-h-[48px] rounded-2xl"
+                    title="Rotate Right"
+                    aria-label="Rotate Right"
+                  >
+                    <RotateCw size={17} />
+                  </button>
+                </div>
               )}
             </div>
           )}
@@ -909,186 +784,6 @@ function FadedRecoveryPanel({ value, onChange }: {
           ✦ Neutralizes yellowed paper · Recovers faded ink · Lifts uneven shadows
         </p>
       </div>
-    </div>
-  );
-}
-
-function CropSectionPanel({
-  page,
-  editing,
-  isEditingCrop,
-  activePreset,
-  customRatioW,
-  customRatioH,
-  onChangeCustomRatioW,
-  onChangeCustomRatioH,
-  onSelectPreset,
-  onAutoCrop,
-  onStartCrop,
-  onResetCrop,
-  onResize,
-}: {
-  page: DocumentPage;
-  editing: {
-    manualCrop: boolean;
-    autoCrop: boolean;
-    squareCrop: boolean;
-    portraitCrop: boolean;
-    landscapeCrop: boolean;
-    a4Crop: boolean;
-    customCrop: boolean;
-    resize: boolean;
-  };
-  isEditingCrop: boolean;
-  activePreset: CropPreset;
-  customRatioW: string;
-  customRatioH: string;
-  onChangeCustomRatioW: (v: string) => void;
-  onChangeCustomRatioH: (v: string) => void;
-  onSelectPreset: (preset: CropPreset) => void;
-  onAutoCrop: () => void;
-  onStartCrop: () => void;
-  onResetCrop: () => void;
-  onResize: (w?: number, h?: number) => void;
-}) {
-  const [wInput, setWInput] = useState<string>(page.enhancements.resizeWidth ? String(page.enhancements.resizeWidth) : '');
-  const [hInput, setHInput] = useState<string>(page.enhancements.resizeHeight ? String(page.enhancements.resizeHeight) : '');
-
-  const rawCropPresets: Array<{ key: CropPreset; label: string; sub: string; show: boolean }> = [
-    { key: 'free', label: 'Free', sub: 'Manual', show: editing.manualCrop },
-    { key: 'square', label: 'Square', sub: '1:1', show: editing.squareCrop },
-    { key: 'portrait', label: 'Portrait', sub: '3:4', show: editing.portraitCrop },
-    { key: 'landscape', label: 'Landscape', sub: '4:3', show: editing.landscapeCrop },
-    { key: 'a4', label: 'A4', sub: '210:297', show: editing.a4Crop },
-    { key: 'custom', label: 'Custom', sub: 'Ratio', show: editing.customCrop },
-  ];
-  const cropPresets = rawCropPresets.filter(p => p.show);
-
-  return (
-    <div className="space-y-3">
-      {(cropPresets.length > 0 || editing.autoCrop) && (
-        <div className="glass-card p-3 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Crop size={15} className="text-cyan-400" />
-              <p className="text-xs font-bold text-white">Crop Presets</p>
-            </div>
-            {editing.autoCrop && (
-              <button onClick={onAutoCrop} className="btn-secondary text-[11px] px-2.5 py-1 flex items-center gap-1">
-                <Scan size={12} /> Auto Detect
-              </button>
-            )}
-          </div>
-
-          <p className="text-[11px] text-slate-400">
-            {isEditingCrop
-              ? 'Drag corners, side bars (middle of any line), or inside the frame to adjust. Preview zooms automatically after each drag.'
-              : 'Tap Adjust Crop Bars or pick a preset below.'}
-          </p>
-
-          {cropPresets.length > 0 && (
-            <div className="grid grid-cols-3 gap-2">
-              {cropPresets.map(p => (
-                <button
-                  key={p.key}
-                  onClick={() => onSelectPreset(p.key)}
-                  className={cn(
-                    'py-2 px-2.5 rounded-xl border text-center transition-all',
-                    (isEditingCrop || page.enhancements.cropCorners) && activePreset === p.key
-                      ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-400'
-                      : 'bg-white/3 border-white/8 text-slate-300 hover:border-white/15'
-                  )}
-                >
-                  <p className="text-xs font-semibold">{p.label}</p>
-                  <p className="text-[10px] text-slate-500">{p.sub}</p>
-                </button>
-              ))}
-            </div>
-          )}
-
-          {editing.customCrop && activePreset === 'custom' && (
-            <div className="flex items-center gap-2 pt-1">
-              <span className="text-xs text-slate-400">Ratio:</span>
-              <input
-                type="number"
-                min={1}
-                max={100}
-                value={customRatioW}
-                onChange={e => onChangeCustomRatioW(e.target.value)}
-                className="input-field py-1.5 text-xs w-20 text-center"
-                aria-label="Custom crop width ratio"
-              />
-              <span className="text-xs text-slate-400">:</span>
-              <input
-                type="number"
-                min={1}
-                max={100}
-                value={customRatioH}
-                onChange={e => onChangeCustomRatioH(e.target.value)}
-                className="input-field py-1.5 text-xs w-20 text-center"
-                aria-label="Custom crop height ratio"
-              />
-              <button
-                onClick={() => onSelectPreset('custom')}
-                className="btn-secondary px-3 py-1.5 text-xs flex-shrink-0"
-              >
-                Apply Ratio
-              </button>
-            </div>
-          )}
-
-          {!isEditingCrop && page.enhancements.cropCorners && (
-            <div className="flex gap-2">
-              <button onClick={onStartCrop} className="btn-primary flex-1 text-xs py-2 flex items-center justify-center gap-1">
-                <Crop size={13} /> Adjust Crop Bars
-              </button>
-              <button onClick={onResetCrop} className="btn-secondary flex-1 text-xs py-2">
-                Reset Crop to Original
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-
-      {editing.resize && (
-        <div className="glass-card p-4 space-y-3">
-          <p className="text-sm font-semibold text-white">Resize Output (px)</p>
-          <div className="grid grid-cols-3 gap-2">
-            <button onClick={() => { setWInput(''); setHInput(''); onResize(undefined, undefined); }} className="btn-secondary text-xs py-2 px-2">
-              Original
-            </button>
-            <button onClick={() => { setWInput('1240'); setHInput('1754'); onResize(1240, 1754); }} className="btn-secondary text-xs py-2 px-2">
-              A4 150dpi
-            </button>
-            <button onClick={() => { setWInput('2480'); setHInput('3508'); onResize(2480, 3508); }} className="btn-secondary text-xs py-2 px-2">
-              A4 300dpi
-            </button>
-          </div>
-          <div className="flex gap-2 items-center">
-            <input
-              type="number"
-              placeholder="Width"
-              value={wInput}
-              onChange={e => setWInput(e.target.value)}
-              className="input-field py-2 text-xs"
-            />
-            <span className="text-slate-500 text-xs">×</span>
-            <input
-              type="number"
-              placeholder="Height"
-              value={hInput}
-              onChange={e => setHInput(e.target.value)}
-              className="input-field py-2 text-xs"
-            />
-            <button
-              onClick={() => onResize(Number(wInput) || undefined, Number(hInput) || undefined)}
-              className="btn-primary px-3 py-2 text-xs flex-shrink-0"
-            >
-              Apply
-            </button>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
