@@ -1,5 +1,5 @@
 import { DocumentPage, PaperSize, PrintSettings, PrinterInfo } from '../types';
-import { getNUpGrid, getPlacementAlign, PAPER_SIZES_MM } from './helpers';
+import { computeSheetImageRect, getNUpGrid, PAPER_SIZES_MM } from './helpers';
 import { generatePrintPdf, parsePageRange } from './pdfUtils';
 
 export interface WebUsbEndpoint {
@@ -406,8 +406,8 @@ async function renderSheetsToCanvases(
   const perSheet = settings.pagesPerSheet || 1;
   const { cols, rows } = getNUpGrid(perSheet, isLandscape);
   const gapPx = perSheet > 1 ? 16 : 0;
-  const align = getPlacementAlign(settings.placement ?? 'mc');
-  const scalePct = Math.max(0.5, Math.min(1.5, (settings.scalingPercent ?? 100) / 100));
+  const placement = settings.placement ?? 'mc';
+  const scalePct = Math.max(50, Math.min(150, settings.scalingPercent ?? 100));
 
   const usableW = Math.max(40, sheetW - marginPx * 2);
   const usableH = Math.max(40, sheetH - marginPx * 2);
@@ -437,28 +437,25 @@ async function renderSheetsToCanvases(
       const cellX = marginPx + col * (cellW + gapPx);
       const cellY = marginPx + row * (cellH + gapPx);
 
-      const imgAspect = origW / origH;
-      const cellAspect = cellW / cellH;
-      let drawW = cellW;
-      let drawH = cellH;
-      if (imgAspect > cellAspect) {
-        drawW = cellW;
-        drawH = cellW / imgAspect;
-      } else {
-        drawH = cellH;
-        drawW = cellH * imgAspect;
-      }
-      drawW = Math.min(usableW, drawW * scalePct);
-      drawH = Math.min(usableH, drawH * scalePct);
-
-      const x = cellX + (cellW - drawW) * align.xFactor;
-      const y = cellY + (cellH - drawH) * align.yFactor;
+      const rect = computeSheetImageRect({
+        imgW: origW,
+        imgH: origH,
+        cellW,
+        cellH,
+        sheetW,
+        sheetH,
+        marginX: cellX,
+        marginY: cellY,
+        scalePct,
+        placement,
+        allowMarginExpand: perSheet === 1,
+      });
 
       ctx.save();
-      ctx.translate(x + drawW / 2, y + drawH / 2);
+      ctx.translate(rect.x + rect.width / 2, rect.y + rect.height / 2);
       ctx.rotate((rot * Math.PI) / 180);
-      const targetW = swap ? drawH : drawW;
-      const targetH = swap ? drawW : drawH;
+      const targetW = swap ? rect.height : rect.width;
+      const targetH = swap ? rect.width : rect.height;
       ctx.drawImage(img, -targetW / 2, -targetH / 2, targetW, targetH);
       ctx.restore();
     }

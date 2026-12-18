@@ -7,7 +7,7 @@ import {
 import { useDocument } from '../contexts/DocumentContext';
 import { useSettings } from '../contexts/SettingsContext';
 import PageHeader from '../components/layout/PageHeader';
-import { cn, getNUpGrid, getPlacementAlign, PAPER_SIZES_MM } from '../utils/helpers';
+import { cn, computeSheetImageRect, getNUpGrid, PAPER_SIZES_MM } from '../utils/helpers';
 import { DEFAULT_PRINT_SETTINGS, PrintSettings } from '../types';
 import { generatePrintPdf, parsePageRange } from '../utils/pdfUtils';
 import { printViaWebUsb } from '../utils/webUsbPrinter';
@@ -32,6 +32,7 @@ export default function PrintPreviewPage() {
   const [errorMsg, setErrorMsg] = useState('');
   const [sheetIndex, setSheetIndex] = useState(0);
   const [generatingPdf, setGeneratingPdf] = useState(false);
+  const [imgSizes, setImgSizes] = useState<Record<string, { w: number; h: number }>>({});
 
   // Disabled visibility / unsupported hardware options are NEVER sent to the printer
   const effectiveSettings = useMemo<PrintSettings>(() => {
@@ -96,8 +97,14 @@ export default function PrintPreviewPage() {
 
   const perSheet = effectiveSettings.pagesPerSheet || 1;
   const { cols, rows } = getNUpGrid(perSheet, isLandscape);
-  const align = getPlacementAlign(effectiveSettings.placement);
-  const scaleFactor = (effectiveSettings.scalingPercent ?? 100) / 100;
+  const placement = effectiveSettings.placement ?? 'mc';
+  const scalePct = effectiveSettings.scalingPercent ?? 100;
+  const marginPx = MARGIN_PX[effectiveSettings.margins];
+  const gapPx = perSheet > 1 ? 4 : 0;
+  const usableW = Math.max(20, previewW - marginPx * 2);
+  const usableH = Math.max(20, previewH - marginPx * 2);
+  const cellW = (usableW - gapPx * (cols - 1)) / cols;
+  const cellH = (usableH - gapPx * (rows - 1)) / rows;
 
   const colorModeLabel = {
     color: 'Color',
@@ -262,28 +269,54 @@ export default function PrintPreviewPage() {
             {/* Accurate Visual Sheet Preview */}
             <div className="md:col-span-6 glass-card p-5 flex flex-col items-center">
               <div
-                className="bg-white rounded-lg shadow-card overflow-hidden grid gap-1 transition-all"
-                style={{
-                  width: previewW,
-                  height: previewH,
-                  padding: MARGIN_PX[effectiveSettings.margins],
-                  gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
-                  gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`,
-                }}
+                className="relative bg-white rounded-lg shadow-card overflow-hidden transition-all"
+                style={{ width: previewW, height: previewH }}
               >
-                {currentSheet.map((page) => (
-                  <div
-                    key={page.id}
-                    className="w-full h-full overflow-hidden flex"
-                    style={{ justifyContent: align.justifyContent, alignItems: align.alignItems }}
-                  >
+                {currentSheet.map((page, slotIdx) => {
+                  const col = slotIdx % cols;
+                  const row = Math.floor(slotIdx / cols);
+                  const cellX = marginPx + col * (cellW + gapPx);
+                  const cellY = marginPx + row * (cellH + gapPx);
+                  const rot = ((page.rotation || 0) % 360 + 360) % 360;
+                  const swap = rot === 90 || rot === 270;
+                  const raw = imgSizes[page.id] ?? { w: page.width || 1000, h: page.height || 1400 };
+                  const rect = computeSheetImageRect({
+                    imgW: swap ? raw.h : raw.w,
+                    imgH: swap ? raw.w : raw.h,
+                    cellW,
+                    cellH,
+                    sheetW: previewW,
+                    sheetH: previewH,
+                    marginX: cellX,
+                    marginY: cellY,
+                    scalePct,
+                    placement,
+                    allowMarginExpand: perSheet === 1,
+                  });
+                  return (
                     <img
+                      key={page.id}
                       src={page.dataUrl}
                       alt={page.fileName}
-                      className="max-w-full max-h-full object-contain"
+                      onLoad={e => {
+                        const { naturalWidth: w, naturalHeight: h } = e.currentTarget;
+                        if (w > 0 && h > 0) {
+                          setImgSizes(prev =>
+                            prev[page.id]?.w === w && prev[page.id]?.h === h
+                              ? prev
+                              : { ...prev, [page.id]: { w, h } }
+                          );
+                        }
+                      }}
                       style={{
-                        transformOrigin: `${align.originX} ${align.originY}`,
-                        transform: `rotate(${page.rotation || 0}deg) scale(${scaleFactor})`,
+                        position: 'absolute',
+                        left: rect.x + rect.width / 2,
+                        top: rect.y + rect.height / 2,
+                        width: swap ? rect.height : rect.width,
+                        height: swap ? rect.width : rect.height,
+                        maxWidth: 'none',
+                        maxHeight: 'none',
+                        transform: `translate(-50%, -50%) rotate(${rot}deg)`,
                         filter: effectiveSettings.colorMode === 'grayscale'
                           ? 'grayscale(1)'
                           : effectiveSettings.colorMode === 'blackAndWhite'
@@ -291,8 +324,8 @@ export default function PrintPreviewPage() {
                             : 'none',
                       }}
                     />
-                  </div>
-                ))}
+                  );
+                })}
               </div>
 
               {sheets.length > 1 && (
@@ -449,49 +482,66 @@ export default function PrintPreviewPage() {
       {/* Hidden Print-Only Area for clean browser / OS printing */}
       <div className="print-only-area">
         {Array.from({ length: effectiveSettings.copies }).map((_, copyIdx) =>
-          sheets.map((sheet, sIdx) => (
-            <div
-              key={`${copyIdx}-${sIdx}`}
-              className="print-sheet"
-              style={{
-                padding: `${MARGIN_PX[effectiveSettings.margins]}mm`,
-                gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
-                gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`,
-                gap: perSheet > 1 ? '4mm' : '0',
-              }}
-            >
-              {sheet.map(page => (
-                <div
-                  key={page.id}
-                  style={{
-                    display: 'flex',
-                    alignItems: align.alignItems,
-                    justifyContent: align.justifyContent,
-                    width: '100%',
-                    height: '100%',
-                    overflow: 'hidden',
-                  }}
-                >
-                  <img
-                    src={page.dataUrl}
-                    alt={page.fileName}
-                    style={{
-                      maxWidth: '100%',
-                      maxHeight: '100%',
-                      objectFit: 'contain',
-                      transformOrigin: `${align.originX} ${align.originY}`,
-                      transform: `rotate(${page.rotation || 0}deg) scale(${scaleFactor})`,
-                      filter: effectiveSettings.colorMode === 'grayscale'
-                        ? 'grayscale(1)'
-                        : effectiveSettings.colorMode === 'blackAndWhite'
-                          ? 'grayscale(1) contrast(2.2)'
-                          : 'none',
-                    }}
-                  />
-                </div>
-              ))}
-            </div>
-          ))
+          sheets.map((sheet, sIdx) => {
+            const pMarginMm = { none: 0, minimal: 5, normal: 12, wide: 22 }[effectiveSettings.margins] ?? 12;
+            const pGapMm = perSheet > 1 ? 4 : 0;
+            const pUsableW = Math.max(10, aspectW - pMarginMm * 2);
+            const pUsableH = Math.max(10, aspectH - pMarginMm * 2);
+            const pCellW = (pUsableW - pGapMm * (cols - 1)) / cols;
+            const pCellH = (pUsableH - pGapMm * (rows - 1)) / rows;
+            return (
+              <div
+                key={`${copyIdx}-${sIdx}`}
+                className="print-sheet"
+                style={{ position: 'relative', display: 'block', width: `${aspectW}mm`, height: `${aspectH}mm` }}
+              >
+                {sheet.map((page, slotIdx) => {
+                  const col = slotIdx % cols;
+                  const row = Math.floor(slotIdx / cols);
+                  const cellX = pMarginMm + col * (pCellW + pGapMm);
+                  const cellY = pMarginMm + row * (pCellH + pGapMm);
+                  const rot = ((page.rotation || 0) % 360 + 360) % 360;
+                  const swap = rot === 90 || rot === 270;
+                  const raw = imgSizes[page.id] ?? { w: page.width || 1000, h: page.height || 1400 };
+                  const rect = computeSheetImageRect({
+                    imgW: swap ? raw.h : raw.w,
+                    imgH: swap ? raw.w : raw.h,
+                    cellW: pCellW,
+                    cellH: pCellH,
+                    sheetW: aspectW,
+                    sheetH: aspectH,
+                    marginX: cellX,
+                    marginY: cellY,
+                    scalePct,
+                    placement,
+                    allowMarginExpand: perSheet === 1,
+                  });
+                  return (
+                    <img
+                      key={page.id}
+                      src={page.dataUrl}
+                      alt={page.fileName}
+                      style={{
+                        position: 'absolute',
+                        left: `${rect.x + rect.width / 2}mm`,
+                        top: `${rect.y + rect.height / 2}mm`,
+                        width: `${swap ? rect.height : rect.width}mm`,
+                        height: `${swap ? rect.width : rect.height}mm`,
+                        maxWidth: 'none',
+                        maxHeight: 'none',
+                        transform: `translate(-50%, -50%) rotate(${rot}deg)`,
+                        filter: effectiveSettings.colorMode === 'grayscale'
+                          ? 'grayscale(1)'
+                          : effectiveSettings.colorMode === 'blackAndWhite'
+                            ? 'grayscale(1) contrast(2.2)'
+                            : 'none',
+                      }}
+                    />
+                  );
+                })}
+              </div>
+            );
+          })
         )}
       </div>
     </>

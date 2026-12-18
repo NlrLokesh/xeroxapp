@@ -8,7 +8,7 @@ import {
 import { useSettings } from '../contexts/SettingsContext';
 import { useDocument } from '../contexts/DocumentContext';
 import { PrintSettings, PaperSize, ColorMode, PagesPerSheet, PlacementPosition } from '../types';
-import { cn, getNUpGrid, getPlacementAlign, PAPER_SIZES_MM } from '../utils/helpers';
+import { cn, computeSheetImageRect, getNUpGrid, PAPER_SIZES_MM } from '../utils/helpers';
 import { parsePageRange } from '../utils/pdfUtils';
 
 const MARGIN_PREVIEW_PX: Record<PrintSettings['margins'], number> = {
@@ -38,6 +38,7 @@ export default function CopiesPage() {
   const { printSettings, updatePrintSettings, connectedPrinter, pages } = useDocument();
   const { printSettingsVisibility: v, printerSettingsVisibility } = settings;
   const [sheetIdx, setSheetIdx] = useState(0);
+  const [imgSizes, setImgSizes] = useState<Record<string, { w: number; h: number }>>({});
 
   const set = <K extends keyof PrintSettings>(key: K, value: PrintSettings[K]) =>
     updatePrintSettings({ [key]: value });
@@ -71,7 +72,12 @@ export default function CopiesPage() {
   const { cols, rows } = getNUpGrid(perSheet, isLandscape);
   const scalePct = printSettings.scalingPercent ?? 100;
   const placement = printSettings.placement ?? 'mc';
-  const align = getPlacementAlign(placement);
+  const marginPx = MARGIN_PREVIEW_PX[printSettings.margins];
+  const gapPx = perSheet > 1 ? 3 : 0;
+  const usableW = Math.max(20, sheetW - marginPx * 2);
+  const usableH = Math.max(20, sheetH - marginPx * 2);
+  const cellW = (usableW - gapPx * (cols - 1)) / cols;
+  const cellH = (usableH - gapPx * (rows - 1)) / rows;
 
   const selectedIndices = useMemo(() => {
     return printSettings.pageRange === 'custom'
@@ -134,57 +140,105 @@ export default function CopiesPage() {
             <div className="flex flex-col items-center justify-center">
               <div
                 className="relative bg-white rounded-md shadow-xl overflow-hidden transition-all duration-200 border border-slate-300/40"
-                style={{
-                  width: sheetW,
-                  height: sheetH,
-                  padding: MARGIN_PREVIEW_PX[printSettings.margins],
-                }}
+                style={{ width: sheetW, height: sheetH }}
               >
-                {/* Printable Grid Inside Margins */}
-                <div
-                  className="w-full h-full"
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
-                    gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`,
-                    gap: perSheet > 1 ? '3px' : '0px',
-                  }}
-                >
-                  {Array.from({ length: perSheet }).map((_, slotIdx) => {
-                    const page = currentSheet[slotIdx];
-                    return (
+                {/* Printable margin guide (subtle dashed box showing margins vs paper edge) */}
+                {marginPx > 0 && (
+                  <div
+                    className="absolute pointer-events-none border border-dashed border-slate-300/70 rounded-[1px]"
+                    style={{
+                      left: marginPx,
+                      top: marginPx,
+                      width: usableW,
+                      height: usableH,
+                    }}
+                  />
+                )}
+
+                {/* Exact placed & scaled pages matching PDF / WebUSB output */}
+                {Array.from({ length: perSheet }).map((_, slotIdx) => {
+                  const page = currentSheet[slotIdx];
+                  const col = slotIdx % cols;
+                  const row = Math.floor(slotIdx / cols);
+                  const cellX = marginPx + col * (cellW + gapPx);
+                  const cellY = marginPx + row * (cellH + gapPx);
+
+                  if (!page) {
+                    return perSheet > 1 || selectedPages.length === 0 ? (
                       <div
-                        key={slotIdx}
-                        className="bg-slate-100/90 rounded-[2px] overflow-hidden relative flex"
-                        style={{
-                          justifyContent: align.justifyContent,
-                          alignItems: align.alignItems,
-                        }}
+                        key={`empty-${slotIdx}`}
+                        className="absolute bg-slate-100/70 rounded-[2px] flex items-center justify-center text-[9px] font-semibold text-slate-400"
+                        style={{ left: cellX, top: cellY, width: cellW, height: cellH }}
                       >
-                        {page ? (
-                          <img
-                            src={page.dataUrl}
-                            alt={`Slot ${slotIdx + 1}`}
-                            className="max-w-full max-h-full object-contain transition-transform duration-150"
-                            style={{
-                              transformOrigin: `${align.originX} ${align.originY}`,
-                              transform: `rotate(${page.rotation || 0}deg) scale(${scalePct / 100})`,
-                              filter: printSettings.colorMode === 'grayscale'
-                                ? 'grayscale(1)'
-                                : printSettings.colorMode === 'blackAndWhite'
-                                  ? 'grayscale(1) contrast(2.2)'
-                                  : 'none',
-                            }}
-                          />
-                        ) : (
-                          <div className="w-full h-full flex items-center justify-center text-[9px] font-semibold text-slate-400">
-                            {selectedPages.length === 0 ? 'Page' : ''}
-                          </div>
-                        )}
+                        {selectedPages.length === 0 ? 'Page' : ''}
                       </div>
-                    );
-                  })}
-                </div>
+                    ) : null;
+                  }
+
+                  const rot = ((page.rotation || 0) % 360 + 360) % 360;
+                  const swap = rot === 90 || rot === 270;
+                  const raw = imgSizes[page.id] ?? { w: page.width || 1000, h: page.height || 1400 };
+                  const origW = swap ? raw.h : raw.w;
+                  const origH = swap ? raw.w : raw.h;
+
+                  const rect = computeSheetImageRect({
+                    imgW: origW,
+                    imgH: origH,
+                    cellW,
+                    cellH,
+                    sheetW,
+                    sheetH,
+                    marginX: cellX,
+                    marginY: cellY,
+                    scalePct,
+                    placement,
+                    allowMarginExpand: perSheet === 1,
+                  });
+
+                  const imgW = swap ? rect.height : rect.width;
+                  const imgH = swap ? rect.width : rect.height;
+
+                  return (
+                    <React.Fragment key={page.id}>
+                      {perSheet > 1 && (
+                        <div
+                          className="absolute bg-slate-100/80 rounded-[2px] pointer-events-none"
+                          style={{ left: cellX, top: cellY, width: cellW, height: cellH }}
+                        />
+                      )}
+                      <img
+                        src={page.dataUrl}
+                        alt={`Slot ${slotIdx + 1}`}
+                        onLoad={e => {
+                          const { naturalWidth: w, naturalHeight: h } = e.currentTarget;
+                          if (w > 0 && h > 0) {
+                            setImgSizes(prev =>
+                              prev[page.id]?.w === w && prev[page.id]?.h === h
+                                ? prev
+                                : { ...prev, [page.id]: { w, h } }
+                            );
+                          }
+                        }}
+                        className="transition-all duration-150 pointer-events-none"
+                        style={{
+                          position: 'absolute',
+                          left: rect.x + rect.width / 2,
+                          top: rect.y + rect.height / 2,
+                          width: imgW,
+                          height: imgH,
+                          maxWidth: 'none',
+                          maxHeight: 'none',
+                          transform: `translate(-50%, -50%) rotate(${rot}deg)`,
+                          filter: printSettings.colorMode === 'grayscale'
+                            ? 'grayscale(1)'
+                            : printSettings.colorMode === 'blackAndWhite'
+                              ? 'grayscale(1) contrast(2.2)'
+                              : 'none',
+                        }}
+                      />
+                    </React.Fragment>
+                  );
+                })}
               </div>
 
               {sheets.length > 1 && (
@@ -222,6 +276,32 @@ export default function CopiesPage() {
               <p className="text-cyan-400 font-semibold">{scalePct}% scale</p>
               <p>{PLACEMENT_LABELS[placement]}</p>
               <p>{printSettings.copies} {printSettings.copies === 1 ? 'copy' : 'copies'}</p>
+              {currentSheet[0] && (() => {
+                const p0 = currentSheet[0];
+                const rot = ((p0.rotation || 0) % 360 + 360) % 360;
+                const swap = rot === 90 || rot === 270;
+                const raw = imgSizes[p0.id] ?? { w: p0.width || 1000, h: p0.height || 1400 };
+                const r = computeSheetImageRect({
+                  imgW: swap ? raw.h : raw.w,
+                  imgH: swap ? raw.w : raw.h,
+                  cellW,
+                  cellH,
+                  sheetW,
+                  sheetH,
+                  marginX: marginPx,
+                  marginY: marginPx,
+                  scalePct,
+                  placement,
+                  allowMarginExpand: perSheet === 1,
+                });
+                if (r.clampedToPaper) {
+                  return <p className="text-[10px] text-amber-400 pt-0.5 leading-tight">Max paper fit</p>;
+                }
+                if (!r.canMoveY && placement[0] !== 'm') {
+                  return <p className="text-[10px] text-slate-500 pt-0.5 leading-tight">Scale &lt;100% to shift ↑↓</p>;
+                }
+                return null;
+              })()}
             </div>
           </div>
         </div>

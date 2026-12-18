@@ -85,3 +85,87 @@ export function getPlacementAlign(pos: PlacementPosition = 'mc'): {
 
   return { justifyContent, alignItems, originX, originY, xFactor, yFactor };
 }
+
+/**
+ * Computes the exact aspect-ratio-preserving image placement rectangle inside a sheet or N-up cell.
+ * - Keeps aspect ratio intact (never clamps width and height independently).
+ * - At scale <= 100%, moves the full image accurately to any of the 9 placement positions.
+ * - At scale > 100% on single-page sheets, expands uniformly into margins up to the paper edges
+ *   without clipping text off the top/bottom or inverting placement direction.
+ */
+export function computeSheetImageRect(params: {
+  imgW: number;
+  imgH: number;
+  cellW: number;
+  cellH: number;
+  sheetW: number;
+  sheetH: number;
+  marginX: number;
+  marginY: number;
+  scalePct: number;
+  placement?: PlacementPosition;
+  allowMarginExpand?: boolean;
+}): {
+  /** Absolute X inside the full sheet (0..sheetW) */
+  x: number;
+  /** Absolute Y inside the full sheet (0..sheetH) */
+  y: number;
+  width: number;
+  height: number;
+  clampedToPaper: boolean;
+  canMoveX: boolean;
+  canMoveY: boolean;
+} {
+  const {
+    imgW,
+    imgH,
+    cellW,
+    cellH,
+    sheetW,
+    sheetH,
+    marginX,
+    marginY,
+    scalePct,
+    placement = 'mc',
+    allowMarginExpand = false,
+  } = params;
+
+  const safeW = Math.max(1, imgW);
+  const safeH = Math.max(1, imgH);
+  const align = getPlacementAlign(placement);
+  const factor = Math.max(0.5, Math.min(1.5, scalePct / 100));
+
+  const fitScale = Math.min(cellW / safeW, cellH / safeH);
+  const rawScale = fitScale * factor;
+
+  const boundW = allowMarginExpand ? sheetW : cellW;
+  const boundH = allowMarginExpand ? sheetH : cellH;
+  const maxScale = Math.min(boundW / safeW, boundH / safeH);
+
+  const clampedToPaper = rawScale > maxScale + 1e-6;
+  const finalScale = Math.min(rawScale, maxScale);
+
+  const width = safeW * finalScale;
+  const height = safeH * finalScale;
+
+  // When expanding into margins (1-up > 100%), position within the outer sheet bounds;
+  // otherwise position cleanly inside the margin cell.
+  const useSheetBounds = allowMarginExpand && (width > cellW + 0.5 || height > cellH + 0.5);
+  const containerX = useSheetBounds ? 0 : marginX;
+  const containerY = useSheetBounds ? 0 : marginY;
+  const containerW = useSheetBounds ? sheetW : cellW;
+  const containerH = useSheetBounds ? sheetH : cellH;
+
+  const slackX = Math.max(0, containerW - width);
+  const slackY = Math.max(0, containerH - height);
+
+  return {
+    x: containerX + slackX * align.xFactor,
+    y: containerY + slackY * align.yFactor,
+    width,
+    height,
+    clampedToPaper,
+    canMoveX: slackX > 1,
+    canMoveY: slackY > 1,
+  };
+}

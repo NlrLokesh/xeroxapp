@@ -1,15 +1,16 @@
-import React, { useState, useCallback, useEffect, useRef } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   RotateCcw, RotateCw, Maximize2, Undo2, Redo2,
   RefreshCw, ChevronLeft, ChevronRight, ArrowRight,
   Sun, Contrast, Eye, Droplets, Eraser, Wind, Sparkles,
-  Layers, Crop, Scan, Scale, Check, X, Contrast as BwIcon, ZoomIn, ZoomOut,
+  Layers, Crop, Scan, Scale, Check, X, Contrast as BwIcon,
   type LucideIcon
 } from 'lucide-react';
 import { useSettings } from '../contexts/SettingsContext';
 import { useDocument } from '../contexts/DocumentContext';
 import PageHeader from '../components/layout/PageHeader';
+import CropEditor from '../components/edit/CropEditor';
 import { cn, dataUrlToImage } from '../utils/helpers';
 import {
   CropCorners,
@@ -73,7 +74,7 @@ export default function EnhancePage() {
 
       dataUrlToImage(currentPage.originalDataUrl)
         .then(img => setImgDims({ w: img.naturalWidth || 1000, h: img.naturalHeight || 1400 }))
-        .catch(() => {});
+        .catch(() => { });
     }
     // Intentionally re-initialize editor history and crop draft only when switching pages
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -259,6 +260,33 @@ export default function EnhancePage() {
     navigate('/copies');
   };
 
+  // Multi-page: never lose an unconfirmed crop when switching to another page
+  const goToPage = async (idx: number) => {
+    if (idx === currentPageIndex || idx < 0 || idx >= pages.length) return;
+    if (isEditingCrop && cropDirty) {
+      await handleConfirmCrop();
+    }
+    setCurrentPageIndex(idx);
+  };
+
+  // Multi-page: apply the current Black & White state to every page at once
+  const applyBwToAllPages = async () => {
+    const value = enhancements.blackAndWhite;
+    setProcessing(true);
+    try {
+      for (const p of pages) {
+        if (p.enhancements.blackAndWhite === value) continue;
+        const enh = { ...p.enhancements, blackAndWhite: value };
+        const processed = await applyEnhancements(p.originalDataUrl, enh);
+        updatePage(p.id, { enhancements: enh, dataUrl: processed });
+      }
+    } finally {
+      setProcessing(false);
+    }
+  };
+
+  const croppedCount = pages.filter(p => p.enhancements.cropCorners).length;
+
   const handleRotate = (direction: 'left' | 'right') => {
     if (!currentPage) return;
     const delta = direction === 'left' ? -90 : 90;
@@ -285,9 +313,13 @@ export default function EnhancePage() {
       <div className="flex-shrink-0">
         <PageHeader
           title="Edit"
-          subtitle={currentPage.fileName}
+          subtitle={
+            pages.length > 1
+              ? `Page ${currentPageIndex + 1} of ${pages.length} · ${croppedCount}/${pages.length} cropped`
+              : currentPage.fileName
+          }
           showSettings
-          className="py-2.5"
+          className="py-1.5"
           actions={
             <div className="flex items-center gap-1">
               <button onClick={handleUndo} disabled={historyIndex <= 0} className="btn-icon w-8 h-8 disabled:opacity-30" title="Undo" aria-label="Undo">
@@ -304,13 +336,13 @@ export default function EnhancePage() {
         />
       </div>
 
-      {/* A. Fixed ~50% height preview (never scrolls away) */}
+      {/* A. Large Fixed Preview (~58% height, stays locked while scrolling tools below) */}
       <div
-        className="flex-shrink-0 sticky-preview-bar px-3 py-2 flex flex-col"
-        style={{ height: '48dvh', minHeight: 230, maxHeight: 440 }}
+        className="flex-shrink-0 sticky-preview-bar px-2 pt-1 pb-1.5 flex flex-col"
+        style={{ height: '58dvh', minHeight: 280, maxHeight: 560 }}
       >
         <div className="max-w-4xl mx-auto w-full h-full flex flex-col min-h-0">
-          <div className="glass-card rounded-2xl overflow-hidden relative flex-1 min-h-0 flex items-center justify-center bg-black/30 p-1">
+          <div className="glass-card rounded-2xl overflow-hidden relative flex-1 min-h-0 flex items-center justify-center bg-black/40">
             {processing && (
               <div className="absolute inset-0 bg-navy-900/60 flex items-center justify-center z-30 backdrop-blur-sm">
                 <div className="spinner" />
@@ -344,7 +376,7 @@ export default function EnhancePage() {
                 </div>
               </div>
             ) : isEditingCrop ? (
-              <InteractiveCropPreview
+              <CropEditor
                 imageUrl={enhancements.cropCorners ? currentPage.originalDataUrl : currentPage.dataUrl}
                 previewFilter={
                   enhancements.cropCorners
@@ -363,16 +395,16 @@ export default function EnhancePage() {
               <img
                 src={currentPage.dataUrl}
                 alt="Document preview"
-                className="max-w-full max-h-full object-contain transition-transform duration-200"
+                className="max-w-full max-h-full object-contain p-1 transition-transform duration-200"
                 style={{ transform: `rotate(${currentPage.rotation || 0}deg)` }}
               />
             )}
 
             {/* Overlay controls: Page switcher & Before/After */}
             {pages.length > 1 && (
-              <div className="absolute bottom-2 left-2 flex items-center gap-1 bg-navy-900/80 backdrop-blur-md border border-white/10 rounded-full px-1.5 py-0.5 z-20">
+              <div className="absolute bottom-2 left-2 flex items-center gap-1 bg-navy-900/85 backdrop-blur-md border border-white/15 rounded-full px-1.5 py-0.5 z-20">
                 <button
-                  onClick={() => setCurrentPageIndex(Math.max(0, currentPageIndex - 1))}
+                  onClick={() => goToPage(currentPageIndex - 1)}
                   disabled={currentPageIndex === 0}
                   className="p-1 text-slate-300 disabled:opacity-30"
                   aria-label="Previous page"
@@ -383,7 +415,7 @@ export default function EnhancePage() {
                   {currentPageIndex + 1}/{pages.length}
                 </span>
                 <button
-                  onClick={() => setCurrentPageIndex(Math.min(pages.length - 1, currentPageIndex + 1))}
+                  onClick={() => goToPage(currentPageIndex + 1)}
                   disabled={currentPageIndex === pages.length - 1}
                   className="p-1 text-slate-300 disabled:opacity-30"
                   aria-label="Next page"
@@ -408,13 +440,13 @@ export default function EnhancePage() {
             )}
           </div>
 
-          {/* Crop Confirm / Cancel action bar inside sticky frame when cropping */}
+          {/* Slim Crop Confirm / Original / Cancel bar inside sticky frame */}
           {isEditingCrop && !showComparison && (
-            <div className="flex items-center gap-2 pt-1.5">
+            <div className="flex items-center gap-1.5 pt-1.5">
               {enhancements.cropCorners && (
                 <button
                   onClick={handleCancelCrop}
-                  className="btn-secondary flex-1 py-1.5 text-xs font-semibold flex items-center justify-center gap-1"
+                  className="btn-secondary px-3 py-1.5 text-xs font-semibold flex items-center justify-center gap-1"
                 >
                   <X size={13} /> Cancel
                 </button>
@@ -436,622 +468,276 @@ export default function EnhancePage() {
         </div>
       </div>
 
-      {/* Scrollable workspace strictly below the fixed preview */}
+      {/* Scrollable compact workspace strictly below the fixed preview */}
       <div className="edit-scroll-pane flex-1 min-h-0 overflow-y-auto">
-        <div className="max-w-4xl mx-auto px-4 pt-3 pb-8 space-y-4">
-        {/* Multi-page thumbnail strip when > 1 pages */}
-        {pages.length > 1 && (
-          <div className="flex gap-2 overflow-x-auto scrollbar-hide pb-1">
-            {pages.map((p, idx) => (
-              <button
-                key={p.id}
-                onClick={() => setCurrentPageIndex(idx)}
-                className={cn(
-                  'relative flex-shrink-0 w-12 h-14 rounded-lg overflow-hidden border-2 transition-all',
-                  idx === currentPageIndex ? 'border-cyan-400 shadow-glow-sm' : 'border-white/10 opacity-65 hover:opacity-100'
-                )}
-              >
-                <img
-                  src={p.dataUrl}
-                  alt={`Page ${idx + 1}`}
-                  className="w-full h-full object-cover"
-                  style={{ transform: `rotate(${p.rotation || 0}deg)` }}
-                />
-                <span className="absolute bottom-0 right-0 bg-black/70 text-[9px] text-white px-1 rounded-tl">
-                  {idx + 1}
-                </span>
-              </button>
-            ))}
-          </div>
-        )}
-
-        {/* B. Existing Quick Rotated Symbols & Auto Enhance immediately below preview */}
-        <div className="flex gap-2 overflow-x-auto scrollbar-hide pb-1 items-center">
-          {editing.autoEnhancement && (
-            <button
-              onClick={handleAutoEnhance}
-              className="flex-shrink-0 flex items-center gap-1.5 bg-gradient-to-r from-cyan-500 to-blue-600 text-white text-xs font-semibold px-4 py-2.5 rounded-xl shadow-glow-sm active:scale-95 transition-all"
-            >
-              <Sparkles size={14} />
-              Auto Enhance
-            </button>
-          )}
-          {editing.autoCrop && (
-            <button
-              onClick={handleAutoCrop}
-              className="btn-secondary flex-shrink-0 flex items-center gap-1.5 text-xs px-3 py-2"
-            >
-              <Scan size={14} />
-              Auto Crop
-            </button>
-          )}
-          {editing.rotation && (
-            <>
-              <button
-                onClick={() => handleRotate('left')}
-                className="btn-icon flex-shrink-0 w-9 h-9"
-                title="Rotate Left"
-                aria-label="Rotate Left"
-              >
-                <RotateCcw size={16} />
-              </button>
-              <button
-                onClick={() => handleRotate('right')}
-                className="btn-icon flex-shrink-0 w-9 h-9"
-                title="Rotate Right"
-                aria-label="Rotate Right"
-              >
-                <RotateCw size={16} />
-              </button>
-            </>
-          )}
-        </div>
-
-        {/* Enhancement Controls (Adjust + Faded Recovery) */}
-        {(anyAdjustVisible || editing.fadedPhotoRecovery) && (
-          <div className="space-y-3">
-            {anyAdjustVisible && editing.fadedPhotoRecovery && (
-              <div className="flex gap-1.5">
+        <div className="max-w-4xl mx-auto px-3 pt-2 pb-6 space-y-2.5">
+          {/* Multi-page thumbnail strip when > 1 pages */}
+          {pages.length > 1 && (
+            <div className="flex gap-1.5 overflow-x-auto scrollbar-hide pb-0.5">
+              {pages.map((p, idx) => (
                 <button
-                  onClick={() => setEnhanceTab('adjust')}
+                  key={p.id}
+                  onClick={() => goToPage(idx)}
                   className={cn(
-                    'flex-1 py-2 rounded-xl text-xs font-semibold transition-all border',
-                    enhanceTab === 'adjust'
-                      ? 'bg-cyan-500/20 text-cyan-400 border-cyan-500/30'
-                      : 'bg-white/3 text-slate-400 border-white/8'
+                    'relative flex-shrink-0 w-10 h-12 rounded-lg overflow-hidden border-2 transition-all',
+                    idx === currentPageIndex ? 'border-cyan-400 shadow-glow-sm' : 'border-white/10 opacity-70 hover:opacity-100'
                   )}
                 >
-                  Adjustments
+                  <img
+                    src={p.dataUrl}
+                    alt={`Page ${idx + 1}`}
+                    className="w-full h-full object-cover"
+                    style={{ transform: `rotate(${p.rotation || 0}deg)` }}
+                  />
+                  {p.enhancements.cropCorners && (
+                    <span className="absolute top-0.5 right-0.5 w-3.5 h-3.5 rounded-full bg-green-500 flex items-center justify-center">
+                      <Check size={9} className="text-white" strokeWidth={3} />
+                    </span>
+                  )}
+                  <span className="absolute bottom-0 right-0 bg-black/75 text-[9px] text-white px-1 rounded-tl">
+                    {idx + 1}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* B. Compact Quick Action Bar immediately below preview */}
+          <div className="flex gap-1.5 overflow-x-auto scrollbar-hide items-center">
+            {editing.autoEnhancement && (
+              <button
+                onClick={handleAutoEnhance}
+                className="flex-shrink-0 flex items-center gap-1.5 bg-gradient-to-r from-cyan-500 to-blue-600 text-white text-xs font-semibold px-3.5 py-2 rounded-xl shadow-glow-sm active:scale-95 transition-all"
+              >
+                <Sparkles size={13} />
+                Auto Enhance
+              </button>
+            )}
+            {editing.autoCrop && (
+              <button
+                onClick={handleAutoCrop}
+                className="btn-secondary flex-shrink-0 flex items-center gap-1.5 text-xs px-3 py-2"
+              >
+                <Scan size={13} />
+                Auto Crop
+              </button>
+            )}
+            {editing.rotation && (
+              <>
+                <button
+                  onClick={() => handleRotate('left')}
+                  className="btn-icon flex-shrink-0 w-9 h-9"
+                  title="Rotate Left"
+                  aria-label="Rotate Left"
+                >
+                  <RotateCcw size={15} />
                 </button>
                 <button
-                  onClick={() => setEnhanceTab('faded')}
-                  className={cn(
-                    'flex-1 py-2 rounded-xl text-xs font-semibold transition-all border',
-                    enhanceTab === 'faded'
-                      ? 'bg-cyan-500/20 text-cyan-400 border-cyan-500/30'
-                      : 'bg-white/3 text-slate-400 border-white/8'
-                  )}
+                  onClick={() => handleRotate('right')}
+                  className="btn-icon flex-shrink-0 w-9 h-9"
+                  title="Rotate Right"
+                  aria-label="Rotate Right"
                 >
-                  Faded Recovery
+                  <RotateCw size={15} />
                 </button>
-              </div>
-            )}
-
-            {enhanceTab === 'adjust' && anyAdjustVisible && (
-              <div className="space-y-2.5">
-                {editing.brightness && (
-                  <SliderControl
-                    icon={Sun} label="Brightness"
-                    value={enhancements.brightness} min={-100} max={100} step={5}
-                    onChange={v => updateEnhancement('brightness', v)}
-                  />
-                )}
-                {editing.contrast && (
-                  <SliderControl
-                    icon={Contrast} label="Contrast"
-                    value={enhancements.contrast} min={-100} max={100} step={5}
-                    onChange={v => updateEnhancement('contrast', v)}
-                  />
-                )}
-                {editing.exposure && (
-                  <SliderControl
-                    icon={Eye} label="Exposure"
-                    value={enhancements.exposure} min={-100} max={100} step={5}
-                    onChange={v => updateEnhancement('exposure', v)}
-                  />
-                )}
-                {editing.sharpness && (
-                  <SliderControl
-                    icon={Maximize2} label="Sharpness"
-                    value={enhancements.sharpness} min={0} max={100} step={5}
-                    onChange={v => updateEnhancement('sharpness', v)}
-                  />
-                )}
-                {editing.noiseReduction && (
-                  <SliderControl
-                    icon={Wind} label="Noise Reduction"
-                    value={enhancements.noiseReduction} min={0} max={100} step={5}
-                    onChange={v => updateEnhancement('noiseReduction', v)}
-                  />
-                )}
-                {editing.shadowRemoval && (
-                  <SliderControl
-                    icon={Droplets} label="Shadow Removal"
-                    value={enhancements.shadowRemoval} min={0} max={100} step={5}
-                    onChange={v => updateEnhancement('shadowRemoval', v)}
-                  />
-                )}
-                {editing.backgroundCleaning && (
-                  <SliderControl
-                    icon={Eraser} label="Background Clean"
-                    value={enhancements.backgroundCleaning} min={0} max={100} step={5}
-                    onChange={v => updateEnhancement('backgroundCleaning', v)}
-                  />
-                )}
-                {editing.scaling && (
-                  <SliderControl
-                    icon={Scale} label="Scale (%)"
-                    value={enhancements.scalePercent ?? 100} min={25} max={200} step={5}
-                    unit="%"
-                    onChange={v => updateEnhancement('scalePercent', v)}
-                  />
-                )}
-                {editing.grayscale && (
-                  <ToggleControl
-                    label="Grayscale"
-                    value={enhancements.grayscale}
-                    onChange={v => updateEnhancement('grayscale', v)}
-                  />
-                )}
-              </div>
-            )}
-
-            {enhanceTab === 'faded' && editing.fadedPhotoRecovery && (
-              <FadedRecoveryPanel
-                value={enhancements.fadedRecovery}
-                onChange={v => updateEnhancement('fadedRecovery', v)}
-              />
+              </>
             )}
           </div>
-        )}
 
-        {/* C. Dedicated Crop Section below enhancement controls */}
-        {anyCropVisible && (
-          <CropSectionPanel
-            page={currentPage}
-            editing={editing}
-            isEditingCrop={isEditingCrop}
-            activePreset={activePreset}
-            customRatioW={customRatioW}
-            customRatioH={customRatioH}
-            onChangeCustomRatioW={setCustomRatioW}
-            onChangeCustomRatioH={setCustomRatioH}
-            onSelectPreset={handleSelectCropPreset}
-            onAutoCrop={handleAutoCrop}
-            onStartCrop={() => {
-              setShowComparison(false);
-              setIsEditingCrop(true);
-            }}
-            onConfirmCrop={handleConfirmCrop}
-            onCancelCrop={handleCancelCrop}
-            onResetCrop={handleResetCropToOriginal}
-            onResize={(w, h) => applyAndSave({ ...enhancements, resizeWidth: w, resizeHeight: h }, true)}
-          />
-        )}
-
-        {/* D. Dedicated Black & White Option below Crop */}
-        {editing.blackAndWhite && (
-          <div className="glass-card p-4 flex items-center justify-between gap-4">
-            <div className="flex items-start gap-3 min-w-0">
-              <div className={cn(
-                'w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 transition-colors',
-                enhancements.blackAndWhite ? 'bg-cyan-500/20 text-cyan-400' : 'bg-white/5 text-slate-400'
-              )}>
-                <BwIcon size={20} />
+          {/* C. Dedicated Black & White quick toggle right up front */}
+          {editing.blackAndWhite && (
+            <div className="glass-card px-3 py-2.5 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className={cn(
+                  'w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 transition-colors',
+                  enhancements.blackAndWhite ? 'bg-cyan-500/20 text-cyan-400' : 'bg-white/5 text-slate-400'
+                )}>
+                  <BwIcon size={17} />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-white">Black & White</p>
+                  <p className="text-[10px] text-slate-400 truncate">
+                    High-contrast Xerox scan mode · Crisp text edges
+                  </p>
+                </div>
               </div>
-              <div className="min-w-0">
-                <p className="text-sm font-bold text-white">Black & White</p>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  High-contrast Xerox scan mode · Preserves crisp text clarity & sharp edges
-                </p>
+              <div className="flex items-center gap-2 flex-shrink-0">
+                {pages.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={applyBwToAllPages}
+                    className="text-[10px] font-semibold text-cyan-400 hover:text-cyan-300 px-2 py-1 rounded-lg bg-cyan-500/10 border border-cyan-500/25"
+                  >
+                    All {pages.length}
+                  </button>
+                )}
+                <button
+                  onClick={() => updateEnhancement('blackAndWhite', !enhancements.blackAndWhite)}
+                  className={cn(
+                    'toggle-switch flex-shrink-0',
+                    enhancements.blackAndWhite ? 'bg-cyan-500' : 'bg-white/15'
+                  )}
+                  role="switch"
+                  aria-checked={enhancements.blackAndWhite}
+                  aria-label="Black and White mode"
+                >
+                  <span className={cn('toggle-thumb', enhancements.blackAndWhite ? 'translate-x-5' : 'translate-x-1')} />
+                </button>
               </div>
             </div>
-            <button
-              onClick={() => updateEnhancement('blackAndWhite', !enhancements.blackAndWhite)}
-              className={cn(
-                'toggle-switch flex-shrink-0',
-                enhancements.blackAndWhite ? 'bg-cyan-500' : 'bg-white/15'
+          )}
+
+          {/* D. Dedicated Crop Section */}
+          {anyCropVisible && (
+            <CropSectionPanel
+              page={currentPage}
+              editing={editing}
+              isEditingCrop={isEditingCrop}
+              activePreset={activePreset}
+              customRatioW={customRatioW}
+              customRatioH={customRatioH}
+              onChangeCustomRatioW={setCustomRatioW}
+              onChangeCustomRatioH={setCustomRatioH}
+              onSelectPreset={handleSelectCropPreset}
+              onAutoCrop={handleAutoCrop}
+              onStartCrop={() => {
+                setShowComparison(false);
+                setIsEditingCrop(true);
+              }}
+              onResetCrop={handleResetCropToOriginal}
+              onResize={(w, h) => applyAndSave({ ...enhancements, resizeWidth: w, resizeHeight: h }, true)}
+            />
+          )}
+
+          {/* E. Enhancement Controls (Adjust + Faded Recovery) */}
+          {(anyAdjustVisible || editing.fadedPhotoRecovery) && (
+            <div className="space-y-2">
+              {anyAdjustVisible && editing.fadedPhotoRecovery && (
+                <div className="flex gap-1.5">
+                  <button
+                    onClick={() => setEnhanceTab('adjust')}
+                    className={cn(
+                      'flex-1 py-1.5 rounded-xl text-xs font-semibold transition-all border',
+                      enhanceTab === 'adjust'
+                        ? 'bg-cyan-500/20 text-cyan-400 border-cyan-500/30'
+                        : 'bg-white/3 text-slate-400 border-white/8'
+                    )}
+                  >
+                    Adjustments
+                  </button>
+                  <button
+                    onClick={() => setEnhanceTab('faded')}
+                    className={cn(
+                      'flex-1 py-1.5 rounded-xl text-xs font-semibold transition-all border',
+                      enhanceTab === 'faded'
+                        ? 'bg-cyan-500/20 text-cyan-400 border-cyan-500/30'
+                        : 'bg-white/3 text-slate-400 border-white/8'
+                    )}
+                  >
+                    Faded Recovery
+                  </button>
+                </div>
               )}
-              role="switch"
-              aria-checked={enhancements.blackAndWhite}
-              aria-label="Black and White mode"
+
+              {enhanceTab === 'adjust' && anyAdjustVisible && (
+                <div className="space-y-2">
+                  {editing.brightness && (
+                    <SliderControl
+                      icon={Sun} label="Brightness"
+                      value={enhancements.brightness} min={-100} max={100} step={5}
+                      onChange={v => updateEnhancement('brightness', v)}
+                    />
+                  )}
+                  {editing.contrast && (
+                    <SliderControl
+                      icon={Contrast} label="Contrast"
+                      value={enhancements.contrast} min={-100} max={100} step={5}
+                      onChange={v => updateEnhancement('contrast', v)}
+                    />
+                  )}
+                  {editing.exposure && (
+                    <SliderControl
+                      icon={Eye} label="Exposure"
+                      value={enhancements.exposure} min={-100} max={100} step={5}
+                      onChange={v => updateEnhancement('exposure', v)}
+                    />
+                  )}
+                  {editing.sharpness && (
+                    <SliderControl
+                      icon={Maximize2} label="Sharpness"
+                      value={enhancements.sharpness} min={0} max={100} step={5}
+                      onChange={v => updateEnhancement('sharpness', v)}
+                    />
+                  )}
+                  {editing.noiseReduction && (
+                    <SliderControl
+                      icon={Wind} label="Noise Reduction"
+                      value={enhancements.noiseReduction} min={0} max={100} step={5}
+                      onChange={v => updateEnhancement('noiseReduction', v)}
+                    />
+                  )}
+                  {editing.shadowRemoval && (
+                    <SliderControl
+                      icon={Droplets} label="Shadow Removal"
+                      value={enhancements.shadowRemoval} min={0} max={100} step={5}
+                      onChange={v => updateEnhancement('shadowRemoval', v)}
+                    />
+                  )}
+                  {editing.backgroundCleaning && (
+                    <SliderControl
+                      icon={Eraser} label="Background Clean"
+                      value={enhancements.backgroundCleaning} min={0} max={100} step={5}
+                      onChange={v => updateEnhancement('backgroundCleaning', v)}
+                    />
+                  )}
+                  {editing.scaling && (
+                    <SliderControl
+                      icon={Scale} label="Scale (%)"
+                      value={enhancements.scalePercent ?? 100} min={25} max={200} step={5}
+                      unit="%"
+                      onChange={v => updateEnhancement('scalePercent', v)}
+                    />
+                  )}
+                  {editing.grayscale && (
+                    <ToggleControl
+                      label="Grayscale"
+                      value={enhancements.grayscale}
+                      onChange={v => updateEnhancement('grayscale', v)}
+                    />
+                  )}
+                </div>
+              )}
+
+              {enhanceTab === 'faded' && editing.fadedPhotoRecovery && (
+                <FadedRecoveryPanel
+                  value={enhancements.fadedRecovery}
+                  onChange={v => updateEnhancement('fadedRecovery', v)}
+                />
+              )}
+            </div>
+          )}
+
+          {/* Continue to Copies (with quick Next Page button on multi-page docs) */}
+          <div className="flex gap-2 pt-1">
+            {pages.length > 1 && currentPageIndex < pages.length - 1 && (
+              <button
+                onClick={() => goToPage(currentPageIndex + 1)}
+                className="btn-secondary px-4 py-3 text-xs font-semibold flex items-center justify-center gap-1 flex-shrink-0"
+              >
+                Next Page
+                <ChevronRight size={15} />
+              </button>
+            )}
+            <button
+              onClick={handleContinueToCopies}
+              className="btn-primary flex-1 flex items-center justify-center gap-2 py-3 text-sm"
             >
-              <span className={cn('toggle-thumb', enhancements.blackAndWhite ? 'translate-x-5' : 'translate-x-1')} />
+              Continue to Copies
+              <ArrowRight size={16} />
             </button>
           </div>
-        )}
-
-        {/* Continue to Copies */}
-        <button
-          onClick={handleContinueToCopies}
-          className="btn-primary w-full flex items-center justify-center gap-2 py-4"
-        >
-          Continue to Copies
-          <ArrowRight size={18} />
-        </button>
         </div>
       </div>
-    </div>
-  );
-}
-
-type DragTarget =
-  | { kind: 'corner'; idx: number }
-  | { kind: 'edge'; side: 'top' | 'right' | 'bottom' | 'left' }
-  | { kind: 'move'; startX: number; startY: number; initial: CropCorners };
-
-/**
- * Interactive Crop Overlay supporting:
- * - Full preview-area fit (no cramped max-height)
- * - Auto zoom-to-fit on the cropped region after releasing a drag (toggleable Full View / Zoom Crop)
- * - Live 2.2x circular magnifier loupe while dragging corners or side edges
- * - 4 draggable corner handles, 4 draggable boundary side lines, and interior move zone
- */
-function InteractiveCropPreview({
-  imageUrl,
-  previewFilter = 'none',
-  corners,
-  preset,
-  onChange,
-}: {
-  imageUrl: string;
-  previewFilter?: string;
-  corners: CropCorners;
-  preset: CropPreset;
-  onChange: (c: CropCorners) => void;
-}) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [dragTarget, setDragTarget] = useState<DragTarget | null>(null);
-  const [autoZoom, setAutoZoom] = useState(true);
-  const [loupePoint, setLoupePoint] = useState<{ x: number; y: number } | null>(null);
-  const [frozenView, setFrozenView] = useState<{ zoom: number; tx: number; ty: number } | null>(null);
-  const [frameSize, setFrameSize] = useState<{ w: number; h: number }>({ w: 300, h: 300 });
-
-  const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
-
-  const getNormalizedPoint = (clientX: number, clientY: number) => {
-    const el = containerRef.current;
-    if (!el) return { x: 0.5, y: 0.5 };
-    const rect = el.getBoundingClientRect();
-    return {
-      x: clamp01((clientX - rect.left) / Math.max(1, rect.width)),
-      y: clamp01((clientY - rect.top) / Math.max(1, rect.height)),
-    };
-  };
-
-  const computeView = (c: CropCorners) => {
-    const xs = c.map(p => p.x);
-    const ys = c.map(p => p.y);
-    const minX = Math.min(...xs);
-    const maxX = Math.max(...xs);
-    const minY = Math.min(...ys);
-    const maxY = Math.max(...ys);
-    const boxW = maxX - minX;
-    const boxH = maxY - minY;
-    const cx = (minX + maxX) / 2;
-    const cy = (minY + maxY) / 2;
-    const shouldZoom = boxW < 0.88 || boxH < 0.88;
-    if (!shouldZoom) return { zoom: 1, tx: 0, ty: 0, canZoom: false };
-    const zoom = Math.min(
-      2.4,
-      Math.max(1, Math.min(1 / Math.max(0.28, boxW + 0.14), 1 / Math.max(0.28, boxH + 0.14)))
-    );
-    const tx = (0.5 - cx) * 100;
-    const ty = (0.5 - cy) * 100;
-    return { zoom, tx, ty, canZoom: zoom > 1.06 };
-  };
-
-  const liveView = computeView(corners);
-  const activeView = frozenView ?? (autoZoom ? liveView : { zoom: 1, tx: 0, ty: 0 });
-
-  const captureFrameSize = () => {
-    const el = containerRef.current;
-    if (!el) return;
-    setFrameSize({
-      w: el.offsetWidth || 300,
-      h: el.offsetHeight || 300,
-    });
-  };
-
-  const startDrag = (target: DragTarget, focal?: { x: number; y: number }) => {
-    captureFrameSize();
-    setFrozenView({ zoom: activeView.zoom, tx: activeView.tx, ty: activeView.ty });
-    setDragTarget(target);
-    if (focal && (target.kind === 'corner' || target.kind === 'edge')) {
-      setLoupePoint(focal);
-    } else {
-      setLoupePoint(null);
-    }
-  };
-
-  const handlePointerMove = (e: React.PointerEvent) => {
-    if (!dragTarget) return;
-    const pt = getNormalizedPoint(e.clientX, e.clientY);
-    const minSpan = 0.08;
-
-    if (dragTarget.kind === 'corner') {
-      const next: CropCorners = corners.map(p => ({ ...p })) as CropCorners;
-      next[dragTarget.idx] = pt;
-      setLoupePoint(pt);
-      onChange(next);
-      return;
-    }
-
-    if (dragTarget.kind === 'edge') {
-      const next: CropCorners = corners.map(p => ({ ...p })) as CropCorners;
-      const [tl, tr, br, bl] = next;
-      switch (dragTarget.side) {
-        case 'top': {
-          const maxY = Math.min(bl.y, br.y) - minSpan;
-          const y = Math.min(maxY, pt.y);
-          tl.y = y;
-          tr.y = y;
-          setLoupePoint({ x: (tl.x + tr.x) / 2, y });
-          break;
-        }
-        case 'bottom': {
-          const minY = Math.max(tl.y, tr.y) + minSpan;
-          const y = Math.max(minY, pt.y);
-          bl.y = y;
-          br.y = y;
-          setLoupePoint({ x: (bl.x + br.x) / 2, y });
-          break;
-        }
-        case 'left': {
-          const maxX = Math.min(tr.x, br.x) - minSpan;
-          const x = Math.min(maxX, pt.x);
-          tl.x = x;
-          bl.x = x;
-          setLoupePoint({ x, y: (tl.y + bl.y) / 2 });
-          break;
-        }
-        case 'right': {
-          const minX = Math.max(tl.x, bl.x) + minSpan;
-          const x = Math.max(minX, pt.x);
-          tr.x = x;
-          br.x = x;
-          setLoupePoint({ x, y: (tr.y + br.y) / 2 });
-          break;
-        }
-      }
-      onChange(next);
-      return;
-    }
-
-    if (dragTarget.kind === 'move') {
-      const dx = pt.x - dragTarget.startX;
-      const dy = pt.y - dragTarget.startY;
-      const xs = dragTarget.initial.map(p => p.x);
-      const ys = dragTarget.initial.map(p => p.y);
-      const minX = Math.min(...xs);
-      const maxX = Math.max(...xs);
-      const minY = Math.min(...ys);
-      const maxY = Math.max(...ys);
-
-      const clampedDx = Math.max(-minX, Math.min(1 - maxX, dx));
-      const clampedDy = Math.max(-minY, Math.min(1 - maxY, dy));
-
-      const moved = dragTarget.initial.map(p => ({
-        x: p.x + clampedDx,
-        y: p.y + clampedDy,
-      })) as CropCorners;
-      onChange(moved);
-    }
-  };
-
-  const endDrag = () => {
-    setDragTarget(null);
-    setLoupePoint(null);
-    setFrozenView(null);
-  };
-
-  const [tl, tr, br, bl] = corners;
-  const pointsStr = corners.map(p => `${p.x * 100},${p.y * 100}`).join(' ');
-  const topMid = { x: (tl.x + tr.x) / 2, y: (tl.y + tr.y) / 2 };
-  const rightMid = { x: (tr.x + br.x) / 2, y: (tr.y + br.y) / 2 };
-  const bottomMid = { x: (bl.x + br.x) / 2, y: (bl.y + br.y) / 2 };
-  const leftMid = { x: (tl.x + bl.x) / 2, y: (tl.y + bl.y) / 2 };
-  const invScale = 1 / Math.max(1, activeView.zoom);
-
-  // Dark outer overlay with cutout polygon via SVG evenodd rule
-  const outerMaskPath = `M 0 0 H 100 V 100 H 0 Z M ${tl.x * 100} ${tl.y * 100} L ${tr.x * 100} ${tr.y * 100} L ${br.x * 100} ${br.y * 100} L ${bl.x * 100} ${bl.y * 100} Z`;
-
-  const loupeZoom = 2.2;
-  const loupeSize = 88;
-  const loupeHalf = loupeSize / 2;
-
-  return (
-    <div
-      className="relative w-full h-full flex items-center justify-center overflow-hidden select-none touch-none"
-      onPointerMove={handlePointerMove}
-      onPointerUp={endDrag}
-      onPointerCancel={endDrag}
-    >
-      <div
-        ref={containerRef}
-        className={cn(
-          'relative inline-flex items-center justify-center max-w-full max-h-full',
-          !dragTarget && 'transition-transform duration-300 ease-out'
-        )}
-        style={{
-          transform: `scale(${activeView.zoom}) translate(${activeView.tx}%, ${activeView.ty}%)`,
-          transformOrigin: '50% 50%',
-        }}
-      >
-        <img
-          src={imageUrl}
-          alt="Crop target"
-          className="max-w-full max-h-[42dvh] w-auto h-auto object-contain block pointer-events-none"
-          style={{
-            filter: previewFilter,
-          }}
-        />
-
-        <svg
-          viewBox="0 0 100 100"
-          preserveAspectRatio="none"
-          className="absolute inset-0 w-full h-full"
-        >
-          <path d={outerMaskPath} fill="rgba(5, 10, 22, 0.58)" fillRule="evenodd" className="pointer-events-none" />
-          {/* Interior move zone */}
-          <polygon
-            points={pointsStr}
-            fill="rgba(0, 212, 255, 0.05)"
-            stroke="#00d4ff"
-            strokeWidth={0.9 * invScale}
-            className="cursor-move"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              (e.currentTarget as unknown as HTMLElement).setPointerCapture(e.pointerId);
-              const pt = getNormalizedPoint(e.clientX, e.clientY);
-              startDrag({
-                kind: 'move',
-                startX: pt.x,
-                startY: pt.y,
-                initial: corners.map(p => ({ ...p })) as CropCorners,
-              });
-            }}
-          />
-          {/* Four draggable boundary lines */}
-          <line
-            x1={tl.x * 100} y1={tl.y * 100} x2={tr.x * 100} y2={tr.y * 100}
-            stroke="transparent" strokeWidth={5.5 * invScale} className="cursor-ns-resize"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              (e.currentTarget as unknown as HTMLElement).setPointerCapture(e.pointerId);
-              startDrag({ kind: 'edge', side: 'top' }, topMid);
-            }}
-          />
-          <line
-            x1={tr.x * 100} y1={tr.y * 100} x2={br.x * 100} y2={br.y * 100}
-            stroke="transparent" strokeWidth={5.5 * invScale} className="cursor-ew-resize"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              (e.currentTarget as unknown as HTMLElement).setPointerCapture(e.pointerId);
-              startDrag({ kind: 'edge', side: 'right' }, rightMid);
-            }}
-          />
-          <line
-            x1={bl.x * 100} y1={bl.y * 100} x2={br.x * 100} y2={br.y * 100}
-            stroke="transparent" strokeWidth={5.5 * invScale} className="cursor-ns-resize"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              (e.currentTarget as unknown as HTMLElement).setPointerCapture(e.pointerId);
-              startDrag({ kind: 'edge', side: 'bottom' }, bottomMid);
-            }}
-          />
-          <line
-            x1={tl.x * 100} y1={tl.y * 100} x2={bl.x * 100} y2={bl.y * 100}
-            stroke="transparent" strokeWidth={5.5 * invScale} className="cursor-ew-resize"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              (e.currentTarget as unknown as HTMLElement).setPointerCapture(e.pointerId);
-              startDrag({ kind: 'edge', side: 'left' }, leftMid);
-            }}
-          />
-        </svg>
-
-        {/* 4 side edge grab bars (counter-scaled so sizes stay consistent while zoomed) */}
-        {([
-          { side: 'top' as const, pt: topMid, cls: 'w-8 h-2 -ml-4 -mt-1 cursor-ns-resize' },
-          { side: 'bottom' as const, pt: bottomMid, cls: 'w-8 h-2 -ml-4 -mt-1 cursor-ns-resize' },
-          { side: 'left' as const, pt: leftMid, cls: 'w-2 h-8 -ml-1 -mt-4 cursor-ew-resize' },
-          { side: 'right' as const, pt: rightMid, cls: 'w-2 h-8 -ml-1 -mt-4 cursor-ew-resize' },
-        ]).map(({ side, pt, cls }) => (
-          <div
-            key={side}
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-              startDrag({ kind: 'edge', side }, pt);
-            }}
-            className={cn(
-              'absolute rounded-full bg-cyan-400 border border-white shadow-glow-sm',
-              cls
-            )}
-            style={{
-              left: `${pt.x * 100}%`,
-              top: `${pt.y * 100}%`,
-              transform: `scale(${invScale})`,
-            }}
-          />
-        ))}
-
-        {/* 4 corner handles (counter-scaled so sizes stay consistent while zoomed) */}
-        {corners.map((pt, idx) => (
-          <div
-            key={idx}
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-              startDrag({ kind: 'corner', idx }, pt);
-            }}
-            className="absolute w-5 h-5 -ml-2.5 -mt-2.5 rounded-full bg-cyan-400 border-2 border-white shadow-glow-cyan cursor-grab active:cursor-grabbing flex items-center justify-center"
-            style={{
-              left: `${pt.x * 100}%`,
-              top: `${pt.y * 100}%`,
-              transform: `scale(${invScale})`,
-            }}
-          >
-            <div className="w-1.5 h-1.5 rounded-full bg-navy-900" />
-          </div>
-        ))}
-      </div>
-
-      {/* Preset badge */}
-      <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-navy-900/80 border border-cyan-500/30 text-[10px] font-bold uppercase text-cyan-400 pointer-events-none z-10">
-        {preset} crop
-      </span>
-
-      {/* Full View / Zoom Crop toggle */}
-      {liveView.canZoom && !dragTarget && (
-        <button
-          type="button"
-          onClick={() => setAutoZoom(z => !z)}
-          className="absolute bottom-2 right-2 z-20 flex items-center gap-1 px-2.5 py-1 rounded-full bg-navy-900/85 backdrop-blur-md border border-cyan-500/35 text-[10px] font-semibold text-cyan-300 shadow-lg active:scale-95 transition-all"
-        >
-          {autoZoom ? <ZoomOut size={12} /> : <ZoomIn size={12} />}
-          {autoZoom ? 'Full View' : 'Zoom Crop'}
-        </button>
-      )}
-
-      {/* Live 2.2x Magnifier Loupe in opposite top corner while dragging corners/edges */}
-      {loupePoint && dragTarget && (dragTarget.kind === 'corner' || dragTarget.kind === 'edge') && (
-        <div
-          className={cn(
-            'absolute top-2 z-30 rounded-full border-2 border-cyan-400 shadow-glow-cyan overflow-hidden bg-navy-900 pointer-events-none',
-            loupePoint.x > 0.5 ? 'left-2' : 'right-2'
-          )}
-          style={{ width: loupeSize, height: loupeSize }}
-        >
-          <img
-            src={imageUrl}
-            alt=""
-            className="absolute max-w-none pointer-events-none"
-            style={{
-              width: frameSize.w * loupeZoom,
-              height: frameSize.h * loupeZoom,
-              left: loupeHalf - loupePoint.x * frameSize.w * loupeZoom,
-              top: loupeHalf - loupePoint.y * frameSize.h * loupeZoom,
-              filter: previewFilter,
-            }}
-          />
-          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-            <div className="w-4 h-px bg-cyan-400/90" />
-            <div className="h-4 w-px bg-cyan-400/90 -ml-2" />
-          </div>
-        </div>
-      )}
     </div>
   );
 }
@@ -1156,8 +842,6 @@ function CropSectionPanel({
   onSelectPreset,
   onAutoCrop,
   onStartCrop,
-  onConfirmCrop,
-  onCancelCrop,
   onResetCrop,
   onResize,
 }: {
@@ -1181,8 +865,6 @@ function CropSectionPanel({
   onSelectPreset: (preset: CropPreset) => void;
   onAutoCrop: () => void;
   onStartCrop: () => void;
-  onConfirmCrop: () => void;
-  onCancelCrop: () => void;
   onResetCrop: () => void;
   onResize: (w?: number, h?: number) => void;
 }) {
@@ -1202,23 +884,23 @@ function CropSectionPanel({
   return (
     <div className="space-y-3">
       {(cropPresets.length > 0 || editing.autoCrop) && (
-        <div className="glass-card p-4 space-y-3">
+        <div className="glass-card p-3 space-y-2.5">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <Crop size={16} className="text-cyan-400" />
-              <p className="text-sm font-bold text-white">Crop</p>
+              <Crop size={15} className="text-cyan-400" />
+              <p className="text-xs font-bold text-white">Crop Presets</p>
             </div>
             {editing.autoCrop && (
-              <button onClick={onAutoCrop} className="btn-secondary text-xs px-3 py-1.5 flex items-center gap-1.5">
-                <Scan size={13} /> Auto Detect
+              <button onClick={onAutoCrop} className="btn-secondary text-[11px] px-2.5 py-1 flex items-center gap-1">
+                <Scan size={12} /> Auto Detect
               </button>
             )}
           </div>
 
-          <p className="text-xs text-slate-400">
+          <p className="text-[11px] text-slate-400">
             {isEditingCrop
-              ? 'Drag the 4 side lines, corners, or inside the frame to move. Tap Confirm Crop when ready.'
-              : 'Choose a crop mode below to adjust boundaries directly on the preview.'}
+              ? 'Drag corners, side bars (middle of any line), or inside the frame to adjust. Preview zooms automatically after each drag.'
+              : 'Tap Adjust Crop Bars or pick a preset below.'}
           </p>
 
           {cropPresets.length > 0 && (
@@ -1272,31 +954,16 @@ function CropSectionPanel({
             </div>
           )}
 
-          <div className="flex gap-2">
-            {isEditingCrop ? (
-              <>
-                <button onClick={onConfirmCrop} className="btn-primary flex-1 text-xs py-2.5 flex items-center justify-center gap-1">
-                  <Check size={14} /> Confirm Crop
-                </button>
-                {page.enhancements.cropCorners && (
-                  <button onClick={onCancelCrop} className="btn-secondary text-xs px-3 py-2.5">
-                    Cancel
-                  </button>
-                )}
-              </>
-            ) : (
-              page.enhancements.cropCorners && (
-                <>
-                  <button onClick={onStartCrop} className="btn-primary flex-1 text-xs py-2 flex items-center justify-center gap-1">
-                    <Crop size={13} /> Adjust Crop Bars
-                  </button>
-                  <button onClick={onResetCrop} className="btn-secondary flex-1 text-xs py-2">
-                    Reset Crop to Original
-                  </button>
-                </>
-              )
-            )}
-          </div>
+          {!isEditingCrop && page.enhancements.cropCorners && (
+            <div className="flex gap-2">
+              <button onClick={onStartCrop} className="btn-primary flex-1 text-xs py-2 flex items-center justify-center gap-1">
+                <Crop size={13} /> Adjust Crop Bars
+              </button>
+              <button onClick={onResetCrop} className="btn-secondary flex-1 text-xs py-2">
+                Reset Crop to Original
+              </button>
+            </div>
+          )}
         </div>
       )}
 
