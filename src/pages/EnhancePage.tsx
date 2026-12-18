@@ -4,7 +4,7 @@ import {
   RotateCcw, RotateCw, Maximize2, Undo2, Redo2,
   RefreshCw, ChevronLeft, ChevronRight, ArrowRight,
   Sun, Contrast, Eye, Droplets, Eraser, Wind, Sparkles,
-  Layers, Crop, Scan, Scale, Check, X, Contrast as BwIcon,
+  Layers, Crop, Scan, Scale, Check, X, Contrast as BwIcon, ZoomIn, ZoomOut,
   type LucideIcon
 } from 'lucide-react';
 import { useSettings } from '../contexts/SettingsContext';
@@ -20,11 +20,11 @@ import {
 } from '../types';
 import { applyEnhancements, cornersForPreset, detectDocumentBounds } from '../utils/imageProcessing';
 
-const FULL_CORNERS: CropCorners = [
-  { x: 0.05, y: 0.05 },
-  { x: 0.95, y: 0.05 },
-  { x: 0.95, y: 0.95 },
-  { x: 0.05, y: 0.95 },
+const INITIAL_CORNERS: CropCorners = [
+  { x: 0.03, y: 0.03 },
+  { x: 0.97, y: 0.03 },
+  { x: 0.97, y: 0.97 },
+  { x: 0.03, y: 0.97 },
 ];
 
 export default function EnhancePage() {
@@ -43,24 +43,33 @@ export default function EnhancePage() {
   const [historyIndex, setHistoryIndex] = useState(0);
 
   // Interactive crop state
-  const [draftCorners, setDraftCorners] = useState<CropCorners>(FULL_CORNERS);
+  const [draftCorners, setDraftCorners] = useState<CropCorners>(INITIAL_CORNERS);
   const [activePreset, setActivePreset] = useState<CropPreset>('free');
   const [customRatioW, setCustomRatioW] = useState<string>('4');
   const [customRatioH, setCustomRatioH] = useState<string>('5');
   const [isEditingCrop, setIsEditingCrop] = useState(false);
+  const [cropDirty, setCropDirty] = useState(false);
   const [imgDims, setImgDims] = useState<{ w: number; h: number }>({ w: 1000, h: 1400 });
+
+  const anyCropBarEnabled =
+    editing.manualCrop || editing.autoCrop || editing.squareCrop ||
+    editing.portraitCrop || editing.landscapeCrop || editing.a4Crop ||
+    editing.customCrop;
 
   useEffect(() => {
     if (currentPage) {
       setHistory([{ ...currentPage.enhancements }]);
       setHistoryIndex(0);
-      setDraftCorners(currentPage.enhancements.cropCorners ?? FULL_CORNERS);
+      setDraftCorners(currentPage.enhancements.cropCorners ?? INITIAL_CORNERS);
       setActivePreset(currentPage.enhancements.cropPreset ?? 'free');
       if (currentPage.enhancements.customCropRatio) {
         setCustomRatioW(String(currentPage.enhancements.customCropRatio.w));
         setCustomRatioH(String(currentPage.enhancements.customCropRatio.h));
       }
-      setIsEditingCrop(false);
+      setCropDirty(false);
+      // Automatically show interactive crop bars on entering Edit for uncropped pages
+      setIsEditingCrop(anyCropBarEnabled && !currentPage.enhancements.cropCorners);
+      setShowComparison(false);
 
       dataUrlToImage(currentPage.originalDataUrl)
         .then(img => setImgDims({ w: img.naturalWidth || 1000, h: img.naturalHeight || 1400 }))
@@ -69,6 +78,12 @@ export default function EnhancePage() {
     // Intentionally re-initialize editor history and crop draft only when switching pages
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentPage?.id]);
+
+  useEffect(() => {
+    if (!anyCropBarEnabled && isEditingCrop) {
+      setIsEditingCrop(false);
+    }
+  }, [anyCropBarEnabled, isEditingCrop]);
 
   const anyAdjustVisible =
     editing.brightness || editing.contrast || editing.exposure || editing.sharpness ||
@@ -121,8 +136,9 @@ export default function EnhancePage() {
     const newIndex = historyIndex - 1;
     const enh = history[newIndex];
     setHistoryIndex(newIndex);
-    setDraftCorners(enh.cropCorners ?? FULL_CORNERS);
+    setDraftCorners(enh.cropCorners ?? INITIAL_CORNERS);
     setActivePreset(enh.cropPreset ?? 'free');
+    setCropDirty(false);
     await applyAndSave(enh, false);
   };
 
@@ -131,17 +147,19 @@ export default function EnhancePage() {
     const newIndex = historyIndex + 1;
     const enh = history[newIndex];
     setHistoryIndex(newIndex);
-    setDraftCorners(enh.cropCorners ?? FULL_CORNERS);
+    setDraftCorners(enh.cropCorners ?? INITIAL_CORNERS);
     setActivePreset(enh.cropPreset ?? 'free');
+    setCropDirty(false);
     await applyAndSave(enh, false);
   };
 
   const handleReset = async () => {
     if (!currentPage) return;
     const resetEnh = { ...DEFAULT_ENHANCEMENTS };
-    setDraftCorners(FULL_CORNERS);
+    setDraftCorners(INITIAL_CORNERS);
     setActivePreset('free');
-    setIsEditingCrop(false);
+    setCropDirty(false);
+    setIsEditingCrop(anyCropBarEnabled);
     setProcessing(true);
     updatePage(currentPage.id, {
       enhancements: resetEnh,
@@ -172,10 +190,17 @@ export default function EnhancePage() {
       const detected = await detectDocumentBounds(currentPage.originalDataUrl);
       setActivePreset('free');
       setDraftCorners(detected);
+      setCropDirty(true);
+      setShowComparison(false);
       setIsEditingCrop(true);
     } finally {
       setProcessing(false);
     }
+  };
+
+  const handleDraftCornersChange = (nextCorners: CropCorners) => {
+    setDraftCorners(nextCorners);
+    setCropDirty(true);
   };
 
   const handleSelectCropPreset = (preset: CropPreset) => {
@@ -189,6 +214,7 @@ export default function EnhancePage() {
     } else {
       setDraftCorners(cornersForPreset(preset, imgDims.w, imgDims.h, customRatio));
     }
+    setCropDirty(true);
     setShowComparison(false);
     setIsEditingCrop(true);
   };
@@ -202,25 +228,35 @@ export default function EnhancePage() {
         ? { w: Math.max(0.1, Number(customRatioW) || 1), h: Math.max(0.1, Number(customRatioH) || 1) }
         : enhancements.customCropRatio,
     };
+    setCropDirty(false);
     setIsEditingCrop(false);
     await applyAndSave(newEnh, true);
   };
 
   const handleCancelCrop = () => {
-    setDraftCorners(enhancements.cropCorners ?? FULL_CORNERS);
+    setDraftCorners(enhancements.cropCorners ?? INITIAL_CORNERS);
     setActivePreset(enhancements.cropPreset ?? 'free');
+    setCropDirty(false);
     setIsEditingCrop(false);
   };
 
   const handleResetCropToOriginal = async () => {
-    setDraftCorners(FULL_CORNERS);
+    setDraftCorners(INITIAL_CORNERS);
     setActivePreset('free');
-    setIsEditingCrop(false);
+    setCropDirty(false);
+    setIsEditingCrop(anyCropBarEnabled);
     await applyAndSave({
       ...enhancements,
       cropCorners: undefined,
       cropPreset: 'free',
     }, true);
+  };
+
+  const handleContinueToCopies = async () => {
+    if (isEditingCrop && cropDirty) {
+      await handleConfirmCrop();
+    }
+    navigate('/copies');
   };
 
   const handleRotate = (direction: 'left' | 'right') => {
@@ -245,7 +281,7 @@ export default function EnhancePage() {
   }
 
   return (
-    <div className="page-container h-[calc(100dvh-68px)] flex flex-col overflow-hidden">
+    <div className="page-container !min-h-0 h-[100dvh] pb-[calc(76px+env(safe-area-inset-bottom,16px))] flex flex-col overflow-hidden">
       <div className="flex-shrink-0">
         <PageHeader
           title="Edit"
@@ -274,21 +310,14 @@ export default function EnhancePage() {
         style={{ height: '48dvh', minHeight: 230, maxHeight: 440 }}
       >
         <div className="max-w-4xl mx-auto w-full h-full flex flex-col min-h-0">
-          <div className="glass-card rounded-2xl overflow-hidden relative flex-1 min-h-0 flex items-center justify-center bg-black/30 p-2">
+          <div className="glass-card rounded-2xl overflow-hidden relative flex-1 min-h-0 flex items-center justify-center bg-black/30 p-1">
             {processing && (
               <div className="absolute inset-0 bg-navy-900/60 flex items-center justify-center z-30 backdrop-blur-sm">
                 <div className="spinner" />
               </div>
             )}
 
-            {isEditingCrop ? (
-              <InteractiveCropPreview
-                imageUrl={currentPage.originalDataUrl}
-                corners={draftCorners}
-                preset={activePreset}
-                onChange={setDraftCorners}
-              />
-            ) : showComparison && editing.beforeAfterComparison ? (
+            {showComparison && editing.beforeAfterComparison ? (
               <div className="flex w-full h-full">
                 <div className="flex-1 overflow-hidden flex flex-col">
                   <p className="text-[11px] text-center text-slate-400 py-0.5 bg-black/40">Original</p>
@@ -314,6 +343,22 @@ export default function EnhancePage() {
                   </div>
                 </div>
               </div>
+            ) : isEditingCrop ? (
+              <InteractiveCropPreview
+                imageUrl={enhancements.cropCorners ? currentPage.originalDataUrl : currentPage.dataUrl}
+                previewFilter={
+                  enhancements.cropCorners
+                    ? enhancements.blackAndWhite
+                      ? 'grayscale(1) contrast(1.8)'
+                      : enhancements.grayscale
+                        ? 'grayscale(1)'
+                        : 'none'
+                    : 'none'
+                }
+                corners={draftCorners}
+                preset={activePreset}
+                onChange={handleDraftCornersChange}
+              />
             ) : (
               <img
                 src={currentPage.dataUrl}
@@ -324,8 +369,8 @@ export default function EnhancePage() {
             )}
 
             {/* Overlay controls: Page switcher & Before/After */}
-            {pages.length > 1 && !isEditingCrop && (
-              <div className="absolute bottom-2 left-2 flex items-center gap-1 bg-navy-900/80 backdrop-blur-md border border-white/10 rounded-full px-1.5 py-0.5 z-10">
+            {pages.length > 1 && (
+              <div className="absolute bottom-2 left-2 flex items-center gap-1 bg-navy-900/80 backdrop-blur-md border border-white/10 rounded-full px-1.5 py-0.5 z-20">
                 <button
                   onClick={() => setCurrentPageIndex(Math.max(0, currentPageIndex - 1))}
                   disabled={currentPageIndex === 0}
@@ -348,11 +393,11 @@ export default function EnhancePage() {
               </div>
             )}
 
-            {!isEditingCrop && editing.beforeAfterComparison && (
+            {editing.beforeAfterComparison && (
               <button
                 onClick={() => setShowComparison(c => !c)}
                 className={cn(
-                  'absolute top-2 right-2 btn-icon w-8 h-8 z-10',
+                  'absolute top-2 right-2 btn-icon w-8 h-8 z-20',
                   showComparison && 'bg-cyan-500/25 border-cyan-500/50 text-cyan-400'
                 )}
                 title="Original vs Enhanced comparison"
@@ -364,25 +409,27 @@ export default function EnhancePage() {
           </div>
 
           {/* Crop Confirm / Cancel action bar inside sticky frame when cropping */}
-          {isEditingCrop && (
-            <div className="flex items-center gap-2 pt-2">
-              <button
-                onClick={handleCancelCrop}
-                className="btn-secondary flex-1 py-2 text-xs font-semibold flex items-center justify-center gap-1"
-              >
-                <X size={14} /> Cancel
-              </button>
+          {isEditingCrop && !showComparison && (
+            <div className="flex items-center gap-2 pt-1.5">
+              {enhancements.cropCorners && (
+                <button
+                  onClick={handleCancelCrop}
+                  className="btn-secondary flex-1 py-1.5 text-xs font-semibold flex items-center justify-center gap-1"
+                >
+                  <X size={13} /> Cancel
+                </button>
+              )}
               <button
                 onClick={handleResetCropToOriginal}
-                className="btn-secondary px-3 py-2 text-xs font-semibold flex items-center justify-center gap-1"
+                className="btn-secondary px-3 py-1.5 text-xs font-semibold flex items-center justify-center gap-1"
               >
-                <RefreshCw size={13} /> Original
+                <RefreshCw size={12} /> Original
               </button>
               <button
                 onClick={handleConfirmCrop}
-                className="btn-primary flex-1 py-2 text-xs font-semibold flex items-center justify-center gap-1"
+                className="btn-primary flex-1 py-1.5 text-xs font-semibold flex items-center justify-center gap-1"
               >
-                <Check size={14} /> Confirm Crop
+                <Check size={13} /> Confirm Crop
               </button>
             </div>
           )}
@@ -581,6 +628,10 @@ export default function EnhancePage() {
             onChangeCustomRatioH={setCustomRatioH}
             onSelectPreset={handleSelectCropPreset}
             onAutoCrop={handleAutoCrop}
+            onStartCrop={() => {
+              setShowComparison(false);
+              setIsEditingCrop(true);
+            }}
             onConfirmCrop={handleConfirmCrop}
             onCancelCrop={handleCancelCrop}
             onResetCrop={handleResetCropToOriginal}
@@ -622,7 +673,7 @@ export default function EnhancePage() {
 
         {/* Continue to Copies */}
         <button
-          onClick={() => navigate('/copies')}
+          onClick={handleContinueToCopies}
           className="btn-primary w-full flex items-center justify-center gap-2 py-4"
         >
           Continue to Copies
@@ -641,23 +692,30 @@ type DragTarget =
 
 /**
  * Interactive Crop Overlay supporting:
- * - 4 draggable corner handles
- * - 4 draggable boundary side lines (top, right, bottom, left)
- * - Dragging inside the crop polygon to move the entire selected crop area
+ * - Full preview-area fit (no cramped max-height)
+ * - Auto zoom-to-fit on the cropped region after releasing a drag (toggleable Full View / Zoom Crop)
+ * - Live 2.2x circular magnifier loupe while dragging corners or side edges
+ * - 4 draggable corner handles, 4 draggable boundary side lines, and interior move zone
  */
 function InteractiveCropPreview({
   imageUrl,
+  previewFilter = 'none',
   corners,
   preset,
   onChange,
 }: {
   imageUrl: string;
+  previewFilter?: string;
   corners: CropCorners;
   preset: CropPreset;
   onChange: (c: CropCorners) => void;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [dragTarget, setDragTarget] = useState<DragTarget | null>(null);
+  const [autoZoom, setAutoZoom] = useState(true);
+  const [loupePoint, setLoupePoint] = useState<{ x: number; y: number } | null>(null);
+  const [frozenView, setFrozenView] = useState<{ zoom: number; tx: number; ty: number } | null>(null);
+  const [frameSize, setFrameSize] = useState<{ w: number; h: number }>({ w: 300, h: 300 });
 
   const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 
@@ -671,6 +729,51 @@ function InteractiveCropPreview({
     };
   };
 
+  const computeView = (c: CropCorners) => {
+    const xs = c.map(p => p.x);
+    const ys = c.map(p => p.y);
+    const minX = Math.min(...xs);
+    const maxX = Math.max(...xs);
+    const minY = Math.min(...ys);
+    const maxY = Math.max(...ys);
+    const boxW = maxX - minX;
+    const boxH = maxY - minY;
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    const shouldZoom = boxW < 0.88 || boxH < 0.88;
+    if (!shouldZoom) return { zoom: 1, tx: 0, ty: 0, canZoom: false };
+    const zoom = Math.min(
+      2.4,
+      Math.max(1, Math.min(1 / Math.max(0.28, boxW + 0.14), 1 / Math.max(0.28, boxH + 0.14)))
+    );
+    const tx = (0.5 - cx) * 100;
+    const ty = (0.5 - cy) * 100;
+    return { zoom, tx, ty, canZoom: zoom > 1.06 };
+  };
+
+  const liveView = computeView(corners);
+  const activeView = frozenView ?? (autoZoom ? liveView : { zoom: 1, tx: 0, ty: 0 });
+
+  const captureFrameSize = () => {
+    const el = containerRef.current;
+    if (!el) return;
+    setFrameSize({
+      w: el.offsetWidth || 300,
+      h: el.offsetHeight || 300,
+    });
+  };
+
+  const startDrag = (target: DragTarget, focal?: { x: number; y: number }) => {
+    captureFrameSize();
+    setFrozenView({ zoom: activeView.zoom, tx: activeView.tx, ty: activeView.ty });
+    setDragTarget(target);
+    if (focal && (target.kind === 'corner' || target.kind === 'edge')) {
+      setLoupePoint(focal);
+    } else {
+      setLoupePoint(null);
+    }
+  };
+
   const handlePointerMove = (e: React.PointerEvent) => {
     if (!dragTarget) return;
     const pt = getNormalizedPoint(e.clientX, e.clientY);
@@ -679,6 +782,7 @@ function InteractiveCropPreview({
     if (dragTarget.kind === 'corner') {
       const next: CropCorners = corners.map(p => ({ ...p })) as CropCorners;
       next[dragTarget.idx] = pt;
+      setLoupePoint(pt);
       onChange(next);
       return;
     }
@@ -692,6 +796,7 @@ function InteractiveCropPreview({
           const y = Math.min(maxY, pt.y);
           tl.y = y;
           tr.y = y;
+          setLoupePoint({ x: (tl.x + tr.x) / 2, y });
           break;
         }
         case 'bottom': {
@@ -699,6 +804,7 @@ function InteractiveCropPreview({
           const y = Math.max(minY, pt.y);
           bl.y = y;
           br.y = y;
+          setLoupePoint({ x: (bl.x + br.x) / 2, y });
           break;
         }
         case 'left': {
@@ -706,6 +812,7 @@ function InteractiveCropPreview({
           const x = Math.min(maxX, pt.x);
           tl.x = x;
           bl.x = x;
+          setLoupePoint({ x, y: (tl.y + bl.y) / 2 });
           break;
         }
         case 'right': {
@@ -713,6 +820,7 @@ function InteractiveCropPreview({
           const x = Math.max(minX, pt.x);
           tr.x = x;
           br.x = x;
+          setLoupePoint({ x, y: (tr.y + br.y) / 2 });
           break;
         }
       }
@@ -741,7 +849,11 @@ function InteractiveCropPreview({
     }
   };
 
-  const endDrag = () => setDragTarget(null);
+  const endDrag = () => {
+    setDragTarget(null);
+    setLoupePoint(null);
+    setFrozenView(null);
+  };
 
   const [tl, tr, br, bl] = corners;
   const pointsStr = corners.map(p => `${p.x * 100},${p.y * 100}`).join(' ');
@@ -749,130 +861,197 @@ function InteractiveCropPreview({
   const rightMid = { x: (tr.x + br.x) / 2, y: (tr.y + br.y) / 2 };
   const bottomMid = { x: (bl.x + br.x) / 2, y: (bl.y + br.y) / 2 };
   const leftMid = { x: (tl.x + bl.x) / 2, y: (tl.y + bl.y) / 2 };
+  const invScale = 1 / Math.max(1, activeView.zoom);
 
   // Dark outer overlay with cutout polygon via SVG evenodd rule
   const outerMaskPath = `M 0 0 H 100 V 100 H 0 Z M ${tl.x * 100} ${tl.y * 100} L ${tr.x * 100} ${tr.y * 100} L ${br.x * 100} ${br.y * 100} L ${bl.x * 100} ${bl.y * 100} Z`;
 
+  const loupeZoom = 2.2;
+  const loupeSize = 88;
+  const loupeHalf = loupeSize / 2;
+
   return (
     <div
-      ref={containerRef}
-      className="relative inline-flex items-center justify-center select-none touch-none max-w-full max-h-full"
+      className="relative w-full h-full flex items-center justify-center overflow-hidden select-none touch-none"
       onPointerMove={handlePointerMove}
       onPointerUp={endDrag}
       onPointerCancel={endDrag}
     >
-      <img
-        src={imageUrl}
-        alt="Crop target"
-        className="max-w-full max-h-[38dvh] w-auto object-contain block pointer-events-none"
-      />
-
-      <svg
-        viewBox="0 0 100 100"
-        preserveAspectRatio="none"
-        className="absolute inset-0 w-full h-full"
+      <div
+        ref={containerRef}
+        className={cn(
+          'relative inline-flex items-center justify-center max-w-full max-h-full',
+          !dragTarget && 'transition-transform duration-300 ease-out'
+        )}
+        style={{
+          transform: `scale(${activeView.zoom}) translate(${activeView.tx}%, ${activeView.ty}%)`,
+          transformOrigin: '50% 50%',
+        }}
       >
-        <path d={outerMaskPath} fill="rgba(5, 10, 22, 0.55)" fillRule="evenodd" className="pointer-events-none" />
-        {/* Interior move zone */}
-        <polygon
-          points={pointsStr}
-          fill="rgba(0, 212, 255, 0.06)"
-          stroke="#00d4ff"
-          strokeWidth="0.9"
-          className="cursor-move"
-          onPointerDown={(e) => {
-            e.stopPropagation();
-            (e.currentTarget as unknown as HTMLElement).setPointerCapture(e.pointerId);
-            const pt = getNormalizedPoint(e.clientX, e.clientY);
-            setDragTarget({
-              kind: 'move',
-              startX: pt.x,
-              startY: pt.y,
-              initial: corners.map(p => ({ ...p })) as CropCorners,
-            });
+        <img
+          src={imageUrl}
+          alt="Crop target"
+          className="max-w-full max-h-[42dvh] w-auto h-auto object-contain block pointer-events-none"
+          style={{
+            filter: previewFilter,
           }}
         />
-        {/* Four draggable boundary lines */}
-        <line
-          x1={tl.x * 100} y1={tl.y * 100} x2={tr.x * 100} y2={tr.y * 100}
-          stroke="transparent" strokeWidth="5" className="cursor-ns-resize"
-          onPointerDown={(e) => {
-            e.stopPropagation();
-            (e.currentTarget as unknown as HTMLElement).setPointerCapture(e.pointerId);
-            setDragTarget({ kind: 'edge', side: 'top' });
-          }}
-        />
-        <line
-          x1={tr.x * 100} y1={tr.y * 100} x2={br.x * 100} y2={br.y * 100}
-          stroke="transparent" strokeWidth="5" className="cursor-ew-resize"
-          onPointerDown={(e) => {
-            e.stopPropagation();
-            (e.currentTarget as unknown as HTMLElement).setPointerCapture(e.pointerId);
-            setDragTarget({ kind: 'edge', side: 'right' });
-          }}
-        />
-        <line
-          x1={bl.x * 100} y1={bl.y * 100} x2={br.x * 100} y2={br.y * 100}
-          stroke="transparent" strokeWidth="5" className="cursor-ns-resize"
-          onPointerDown={(e) => {
-            e.stopPropagation();
-            (e.currentTarget as unknown as HTMLElement).setPointerCapture(e.pointerId);
-            setDragTarget({ kind: 'edge', side: 'bottom' });
-          }}
-        />
-        <line
-          x1={tl.x * 100} y1={tl.y * 100} x2={bl.x * 100} y2={bl.y * 100}
-          stroke="transparent" strokeWidth="5" className="cursor-ew-resize"
-          onPointerDown={(e) => {
-            e.stopPropagation();
-            (e.currentTarget as unknown as HTMLElement).setPointerCapture(e.pointerId);
-            setDragTarget({ kind: 'edge', side: 'left' });
-          }}
-        />
-      </svg>
+
+        <svg
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+          className="absolute inset-0 w-full h-full"
+        >
+          <path d={outerMaskPath} fill="rgba(5, 10, 22, 0.58)" fillRule="evenodd" className="pointer-events-none" />
+          {/* Interior move zone */}
+          <polygon
+            points={pointsStr}
+            fill="rgba(0, 212, 255, 0.05)"
+            stroke="#00d4ff"
+            strokeWidth={0.9 * invScale}
+            className="cursor-move"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              (e.currentTarget as unknown as HTMLElement).setPointerCapture(e.pointerId);
+              const pt = getNormalizedPoint(e.clientX, e.clientY);
+              startDrag({
+                kind: 'move',
+                startX: pt.x,
+                startY: pt.y,
+                initial: corners.map(p => ({ ...p })) as CropCorners,
+              });
+            }}
+          />
+          {/* Four draggable boundary lines */}
+          <line
+            x1={tl.x * 100} y1={tl.y * 100} x2={tr.x * 100} y2={tr.y * 100}
+            stroke="transparent" strokeWidth={5.5 * invScale} className="cursor-ns-resize"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              (e.currentTarget as unknown as HTMLElement).setPointerCapture(e.pointerId);
+              startDrag({ kind: 'edge', side: 'top' }, topMid);
+            }}
+          />
+          <line
+            x1={tr.x * 100} y1={tr.y * 100} x2={br.x * 100} y2={br.y * 100}
+            stroke="transparent" strokeWidth={5.5 * invScale} className="cursor-ew-resize"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              (e.currentTarget as unknown as HTMLElement).setPointerCapture(e.pointerId);
+              startDrag({ kind: 'edge', side: 'right' }, rightMid);
+            }}
+          />
+          <line
+            x1={bl.x * 100} y1={bl.y * 100} x2={br.x * 100} y2={br.y * 100}
+            stroke="transparent" strokeWidth={5.5 * invScale} className="cursor-ns-resize"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              (e.currentTarget as unknown as HTMLElement).setPointerCapture(e.pointerId);
+              startDrag({ kind: 'edge', side: 'bottom' }, bottomMid);
+            }}
+          />
+          <line
+            x1={tl.x * 100} y1={tl.y * 100} x2={bl.x * 100} y2={bl.y * 100}
+            stroke="transparent" strokeWidth={5.5 * invScale} className="cursor-ew-resize"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              (e.currentTarget as unknown as HTMLElement).setPointerCapture(e.pointerId);
+              startDrag({ kind: 'edge', side: 'left' }, leftMid);
+            }}
+          />
+        </svg>
+
+        {/* 4 side edge grab bars (counter-scaled so sizes stay consistent while zoomed) */}
+        {([
+          { side: 'top' as const, pt: topMid, cls: 'w-8 h-2 -ml-4 -mt-1 cursor-ns-resize' },
+          { side: 'bottom' as const, pt: bottomMid, cls: 'w-8 h-2 -ml-4 -mt-1 cursor-ns-resize' },
+          { side: 'left' as const, pt: leftMid, cls: 'w-2 h-8 -ml-1 -mt-4 cursor-ew-resize' },
+          { side: 'right' as const, pt: rightMid, cls: 'w-2 h-8 -ml-1 -mt-4 cursor-ew-resize' },
+        ]).map(({ side, pt, cls }) => (
+          <div
+            key={side}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+              startDrag({ kind: 'edge', side }, pt);
+            }}
+            className={cn(
+              'absolute rounded-full bg-cyan-400 border border-white shadow-glow-sm',
+              cls
+            )}
+            style={{
+              left: `${pt.x * 100}%`,
+              top: `${pt.y * 100}%`,
+              transform: `scale(${invScale})`,
+            }}
+          />
+        ))}
+
+        {/* 4 corner handles (counter-scaled so sizes stay consistent while zoomed) */}
+        {corners.map((pt, idx) => (
+          <div
+            key={idx}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+              startDrag({ kind: 'corner', idx }, pt);
+            }}
+            className="absolute w-5 h-5 -ml-2.5 -mt-2.5 rounded-full bg-cyan-400 border-2 border-white shadow-glow-cyan cursor-grab active:cursor-grabbing flex items-center justify-center"
+            style={{
+              left: `${pt.x * 100}%`,
+              top: `${pt.y * 100}%`,
+              transform: `scale(${invScale})`,
+            }}
+          >
+            <div className="w-1.5 h-1.5 rounded-full bg-navy-900" />
+          </div>
+        ))}
+      </div>
 
       {/* Preset badge */}
-      <span className="absolute top-1.5 left-1.5 px-2 py-0.5 rounded-md bg-navy-900/80 border border-cyan-500/30 text-[10px] font-bold uppercase text-cyan-400 pointer-events-none">
+      <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-navy-900/80 border border-cyan-500/30 text-[10px] font-bold uppercase text-cyan-400 pointer-events-none z-10">
         {preset} crop
       </span>
 
-      {/* 4 side edge grab bars */}
-      {([
-        { side: 'top' as const, pt: topMid, cls: 'w-7 h-2 -ml-3.5 -mt-1 cursor-ns-resize' },
-        { side: 'bottom' as const, pt: bottomMid, cls: 'w-7 h-2 -ml-3.5 -mt-1 cursor-ns-resize' },
-        { side: 'left' as const, pt: leftMid, cls: 'w-2 h-7 -ml-1 -mt-3.5 cursor-ew-resize' },
-        { side: 'right' as const, pt: rightMid, cls: 'w-2 h-7 -ml-1 -mt-3.5 cursor-ew-resize' },
-      ]).map(({ side, pt, cls }) => (
-        <div
-          key={side}
-          onPointerDown={(e) => {
-            e.stopPropagation();
-            (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-            setDragTarget({ kind: 'edge', side });
-          }}
-          className={cn(
-            'absolute rounded-full bg-cyan-400 border border-white shadow-glow-sm',
-            cls
-          )}
-          style={{ left: `${pt.x * 100}%`, top: `${pt.y * 100}%` }}
-        />
-      ))}
-
-      {/* 4 corner handles */}
-      {corners.map((pt, idx) => (
-        <div
-          key={idx}
-          onPointerDown={(e) => {
-            e.stopPropagation();
-            (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-            setDragTarget({ kind: 'corner', idx });
-          }}
-          className="absolute w-5 h-5 -ml-2.5 -mt-2.5 rounded-full bg-cyan-400 border-2 border-white shadow-glow-cyan cursor-grab active:cursor-grabbing flex items-center justify-center"
-          style={{ left: `${pt.x * 100}%`, top: `${pt.y * 100}%` }}
+      {/* Full View / Zoom Crop toggle */}
+      {liveView.canZoom && !dragTarget && (
+        <button
+          type="button"
+          onClick={() => setAutoZoom(z => !z)}
+          className="absolute bottom-2 right-2 z-20 flex items-center gap-1 px-2.5 py-1 rounded-full bg-navy-900/85 backdrop-blur-md border border-cyan-500/35 text-[10px] font-semibold text-cyan-300 shadow-lg active:scale-95 transition-all"
         >
-          <div className="w-1.5 h-1.5 rounded-full bg-navy-900" />
+          {autoZoom ? <ZoomOut size={12} /> : <ZoomIn size={12} />}
+          {autoZoom ? 'Full View' : 'Zoom Crop'}
+        </button>
+      )}
+
+      {/* Live 2.2x Magnifier Loupe in opposite top corner while dragging corners/edges */}
+      {loupePoint && dragTarget && (dragTarget.kind === 'corner' || dragTarget.kind === 'edge') && (
+        <div
+          className={cn(
+            'absolute top-2 z-30 rounded-full border-2 border-cyan-400 shadow-glow-cyan overflow-hidden bg-navy-900 pointer-events-none',
+            loupePoint.x > 0.5 ? 'left-2' : 'right-2'
+          )}
+          style={{ width: loupeSize, height: loupeSize }}
+        >
+          <img
+            src={imageUrl}
+            alt=""
+            className="absolute max-w-none pointer-events-none"
+            style={{
+              width: frameSize.w * loupeZoom,
+              height: frameSize.h * loupeZoom,
+              left: loupeHalf - loupePoint.x * frameSize.w * loupeZoom,
+              top: loupeHalf - loupePoint.y * frameSize.h * loupeZoom,
+              filter: previewFilter,
+            }}
+          />
+          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+            <div className="w-4 h-px bg-cyan-400/90" />
+            <div className="h-4 w-px bg-cyan-400/90 -ml-2" />
+          </div>
         </div>
-      ))}
+      )}
     </div>
   );
 }
@@ -976,6 +1155,7 @@ function CropSectionPanel({
   onChangeCustomRatioH,
   onSelectPreset,
   onAutoCrop,
+  onStartCrop,
   onConfirmCrop,
   onCancelCrop,
   onResetCrop,
@@ -1000,6 +1180,7 @@ function CropSectionPanel({
   onChangeCustomRatioH: (v: string) => void;
   onSelectPreset: (preset: CropPreset) => void;
   onAutoCrop: () => void;
+  onStartCrop: () => void;
   onConfirmCrop: () => void;
   onCancelCrop: () => void;
   onResetCrop: () => void;
@@ -1097,15 +1278,22 @@ function CropSectionPanel({
                 <button onClick={onConfirmCrop} className="btn-primary flex-1 text-xs py-2.5 flex items-center justify-center gap-1">
                   <Check size={14} /> Confirm Crop
                 </button>
-                <button onClick={onCancelCrop} className="btn-secondary text-xs px-3 py-2.5">
-                  Cancel
-                </button>
+                {page.enhancements.cropCorners && (
+                  <button onClick={onCancelCrop} className="btn-secondary text-xs px-3 py-2.5">
+                    Cancel
+                  </button>
+                )}
               </>
             ) : (
               page.enhancements.cropCorners && (
-                <button onClick={onResetCrop} className="btn-secondary flex-1 text-xs py-2">
-                  Reset Crop to Original
-                </button>
+                <>
+                  <button onClick={onStartCrop} className="btn-primary flex-1 text-xs py-2 flex items-center justify-center gap-1">
+                    <Crop size={13} /> Adjust Crop Bars
+                  </button>
+                  <button onClick={onResetCrop} className="btn-secondary flex-1 text-xs py-2">
+                    Reset Crop to Original
+                  </button>
+                </>
               )
             )}
           </div>

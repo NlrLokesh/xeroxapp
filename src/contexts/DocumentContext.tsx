@@ -142,6 +142,7 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
   const addFiles = useCallback(async (files: File[]) => {
     const newPages: DocumentPage[] = [];
     const preset = settings.defaults.defaultEnhancementPreset;
+    const autoBw = settings.editing.blackAndWhite;
 
     for (const file of files) {
       if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
@@ -173,8 +174,8 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
         }
       } else if (file.type.startsWith('image/')) {
         const originalDataUrl = await fileToDataUrl(file);
-        const baseEnh = { ...DEFAULT_ENHANCEMENTS, fadedRecovery: preset };
-        const dataUrl = preset !== 'none'
+        const baseEnh = { ...DEFAULT_ENHANCEMENTS, fadedRecovery: preset, blackAndWhite: autoBw };
+        const dataUrl = (preset !== 'none' || autoBw)
           ? await applyEnhancements(originalDataUrl, baseEnh)
           : originalDataUrl;
         newPages.push({
@@ -198,7 +199,7 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
         return updated;
       });
     }
-  }, [settings.defaults.defaultEnhancementPreset, refreshRecent]);
+  }, [settings.defaults.defaultEnhancementPreset, settings.editing.blackAndWhite, refreshRecent]);
 
   const removePage = useCallback((id: string) => {
     setPages(prev => {

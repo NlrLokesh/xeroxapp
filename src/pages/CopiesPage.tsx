@@ -105,7 +105,7 @@ export default function CopiesPage() {
   const anyVisible = Object.values(v).some(Boolean);
 
   return (
-    <div className="page-container h-[calc(100dvh-68px)] flex flex-col overflow-hidden">
+    <div className="page-container !min-h-0 h-[100dvh] pb-[calc(76px+env(safe-area-inset-bottom,16px))] flex flex-col overflow-hidden">
       <div className="max-w-3xl mx-auto w-full flex flex-col h-full min-h-0">
         {/* Header */}
         <div className="flex-shrink-0 px-4 pt-3 pb-2 flex items-center justify-between safe-top">
