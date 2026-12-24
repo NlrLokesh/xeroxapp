@@ -1,465 +1,443 @@
+import { SimplePool, type SubCloser } from 'nostr-tools/pool';
+import { finalizeEvent, generateSecretKey, type Event } from 'nostr-tools/pure';
 import type { CustomerOrder, CustomerOrderPhoto } from '../types';
-import { generateId } from './helpers';
-import { renderPdfToImages } from './pdfUtils';
 
-const BROKER_URLS = [
-  'wss://broker.emqx.io:8084/mqtt',
-  'wss://broker.hivemq.com:8884/mqtt',
+const NOSTR_RELAYS = [
+  'wss://nos.lol',
+  'wss://relay.damus.io',
+  'wss://relay.primal.net',
 ];
 
-const CHUNK_BYTE_LIMIT = 64 * 1024; // 64 KB per encrypted MQTT packet
-const KEEPALIVE_SEC = 25;
+const NOSTR_APP_KIND = 30078;
+const ORDER_LOOKBACK_SEC = 3 * 60 * 60; // 3 hours store-and-forward window
+const ORDER_TTL_SEC = 4 * 60 * 60;
+const CHUNK_RAW_BYTES = 26 * 1024; // ~35 KB encrypted base64 per Nostr event (<128 KB relay limit)
+const SEEN_IDS_KEY_PREFIX = 'xerox_relay_seen_';
+const LOCAL_CHANNEL_PREFIX = 'xerox_point_local_v3_';
 
-// ============================================================
-// End-to-End AES-256-GCM Encryption (uses QR secretKey)
-// ============================================================
+interface RelayTags {
+  roomTag: string;
+  presenceTag: string;
+  ackTag: string;
+}
+
+type DecryptedEnvelope =
+  | {
+      v: 3;
+      kind: 'chunk';
+      orderId: string;
+      index: number;
+      total: number;
+      data: string;
+    }
+  | {
+      v: 3;
+      kind: 'ack';
+      orderId: string;
+      at: number;
+    }
+  | {
+      v: 3;
+      kind: 'presence';
+      at: number;
+    };
+
+interface PendingChunkGroup {
+  total: number;
+  chunks: Map<number, Uint8Array>;
+  updatedAt: number;
+}
+
+type LocalChannelMessage =
+  | { type: 'order'; order: CustomerOrder }
+  | { type: 'ack'; orderId: string }
+  | { type: 'ping'; at: number };
+
+const pendingChunkGroups = new Map<string, PendingChunkGroup>();
+
+function hexFromBytes(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const sliceSize = 8192;
+  for (let i = 0; i < bytes.length; i += sliceSize) {
+    const slice = bytes.subarray(i, i + sliceSize);
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+function base64ToUint8(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function fnvHex32(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+async function deriveRelayTags(roomId: string, secretKey: string): Promise<RelayTags> {
+  const seed = `xerox-point-v3:${roomId}:${secretKey}`;
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(seed));
+    const hash = hexFromBytes(new Uint8Array(digest));
+    return {
+      roomTag: `xp3-o-${hash.slice(0, 24)}`,
+      presenceTag: `xp3-p-${hash.slice(24, 48)}`,
+      ackTag: `xp3-a-${hash.slice(40, 64)}`,
+    };
+  }
+  const f1 = fnvHex32(seed);
+  const f2 = fnvHex32(`${seed}:p`);
+  const f3 = fnvHex32(`${seed}:a`);
+  return {
+    roomTag: `xp3-o-${f1}${f2}`,
+    presenceTag: `xp3-p-${f2}${f3}`,
+    ackTag: `xp3-a-${f3}${f1}`,
+  };
+}
 
 async function deriveAesKey(secretKey: string): Promise<CryptoKey | null> {
   if (typeof crypto === 'undefined' || !crypto.subtle) return null;
-  const enc = new TextEncoder().encode(secretKey);
-  const hash = await crypto.subtle.digest('SHA-256', enc);
-  return crypto.subtle.importKey('raw', hash, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+  const raw = new TextEncoder().encode(`xerox-aes-v3:${secretKey}`);
+  const hash = await crypto.subtle.digest('SHA-256', raw);
+  return crypto.subtle.importKey('raw', hash, { name: 'AES-GCM' }, false, [
+    'encrypt',
+    'decrypt',
+  ]);
 }
 
 function xorFallback(data: Uint8Array, secretKey: string): Uint8Array {
-  let seed = 2166136261;
-  for (let i = 0; i < secretKey.length; i++) {
-    seed ^= secretKey.charCodeAt(i);
-    seed = Math.imul(seed, 16777619) >>> 0;
-  }
+  const keyBytes = new TextEncoder().encode(secretKey || 'xerox');
   const out = new Uint8Array(data.length);
-  let state = seed || 0x9e3779b9;
-  for (let i = 0; i < data.length; i++) {
-    state ^= state << 13;
-    state ^= state >>> 17;
-    state ^= state << 5;
-    out[i] = data[i] ^ (state & 0xff);
+  for (let i = 0; i < data.length; i += 1) {
+    out[i] = data[i] ^ keyBytes[i % keyBytes.length] ^ ((i * 31) & 0xff);
   }
   return out;
 }
 
-async function encryptBytes(plain: Uint8Array, secretKey: string): Promise<Uint8Array> {
-  const key = await deriveAesKey(secretKey);
-  if (!key) {
-    const xored = xorFallback(plain, secretKey);
-    const out = new Uint8Array(1 + xored.length);
-    out[0] = 0x00; // fallback marker (non-secure HTTP LAN only)
-    out.set(xored, 1);
-    return out;
+async function encryptBytes(plaintext: Uint8Array, secretKey: string): Promise<Uint8Array> {
+  const aesKey = await deriveAesKey(secretKey);
+  if (!aesKey) {
+    const marker = new Uint8Array(1 + plaintext.length);
+    marker[0] = 0x58; // 'X' XOR fallback marker
+    marker.set(xorFallback(plaintext, secretKey), 1);
+    return marker;
   }
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const cipher = new Uint8Array(
-    await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain.buffer.slice(plain.byteOffset, plain.byteOffset + plain.byteLength) as ArrayBuffer)
-  );
-  const out = new Uint8Array(1 + 12 + cipher.length);
-  out[0] = 0x01; // AES-GCM marker
+  const copy = new Uint8Array(plaintext.length);
+  copy.set(plaintext);
+  const encrypted = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, aesKey, copy.buffer);
+  const out = new Uint8Array(1 + iv.length + encrypted.byteLength);
+  out[0] = 0x41; // 'A' AES-GCM marker
   out.set(iv, 1);
-  out.set(cipher, 13);
+  out.set(new Uint8Array(encrypted), 13);
   return out;
 }
 
 async function decryptBytes(payload: Uint8Array, secretKey: string): Promise<Uint8Array> {
-  if (payload.length < 2) throw new Error('Empty payload');
-  if (payload[0] === 0x00) {
+  if (payload.length < 2) {
+    throw new Error('Encrypted payload too short');
+  }
+  if (payload[0] === 0x58) {
     return xorFallback(payload.subarray(1), secretKey);
   }
-  if (payload[0] !== 0x01 || payload.length < 14) {
-    throw new Error('Invalid encrypted frame');
+  if (payload[0] !== 0x41 || payload.length < 15) {
+    throw new Error('Invalid encrypted payload format');
   }
-  const key = await deriveAesKey(secretKey);
-  if (!key) throw new Error('WebCrypto required to decrypt customer order');
-  const iv = payload.subarray(1, 13);
-  const cipher = payload.subarray(13);
-  const ivCopy = new Uint8Array(iv.length);
-  ivCopy.set(iv);
-  const cipherCopy = new Uint8Array(cipher.length);
-  cipherCopy.set(cipher);
-  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: ivCopy }, key, cipherCopy);
-  return new Uint8Array(plain);
-}
-
-// ============================================================
-// Minimal Zero-Dependency MQTT 3.1.1 over WSS Binary Client
-// ============================================================
-
-function encodeVarInt(len: number): number[] {
-  const out: number[] = [];
-  let x = len;
-  do {
-    let b = x % 128;
-    x = Math.floor(x / 128);
-    if (x > 0) b |= 0x80;
-    out.push(b);
-  } while (x > 0);
-  return out;
-}
-
-function encodeUtf8Field(str: string): Uint8Array {
-  const body = new TextEncoder().encode(str);
-  const out = new Uint8Array(2 + body.length);
-  out[0] = (body.length >> 8) & 0xff;
-  out[1] = body.length & 0xff;
-  out.set(body, 2);
-  return out;
-}
-
-function buildPacket(firstByte: number, parts: Uint8Array[]): Uint8Array {
-  const remLen = parts.reduce((sum, p) => sum + p.length, 0);
-  const lenBytes = encodeVarInt(remLen);
-  const out = new Uint8Array(1 + lenBytes.length + remLen);
-  out[0] = firstByte;
-  out.set(lenBytes, 1);
-  let pos = 1 + lenBytes.length;
-  for (const p of parts) {
-    out.set(p, pos);
-    pos += p.length;
+  const aesKey = await deriveAesKey(secretKey);
+  if (!aesKey) {
+    throw new Error('WebCrypto subtle not available to decrypt payload');
   }
-  return out;
+  const iv = new Uint8Array(12);
+  iv.set(payload.subarray(1, 13));
+  const cipher = new Uint8Array(payload.length - 13);
+  cipher.set(payload.subarray(13));
+  const plainBuffer = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv },
+    aesKey,
+    cipher.buffer,
+  );
+  return new Uint8Array(plainBuffer);
 }
 
-interface ParsedMessage {
-  topic: string;
-  payload: Uint8Array;
-  retain: boolean;
+async function encryptEnvelope(envelope: DecryptedEnvelope, secretKey: string): Promise<string> {
+  const bytes = new TextEncoder().encode(JSON.stringify(envelope));
+  const encrypted = await encryptBytes(bytes, secretKey);
+  return uint8ToBase64(encrypted);
 }
 
-class MiniMqttClient {
-  private ws: WebSocket | null = null;
-  private rxBuf: Uint8Array = new Uint8Array(0);
-  private nextPacketId = 1;
-  private pubWaiters = new Map<number, { resolve: () => void; reject: (e: Error) => void }>();
-  private subWaiters = new Map<number, () => void>();
-  private pingTimer: number | null = null;
-  private closed = false;
-
-  onMessage: ((msg: ParsedMessage) => void) | null = null;
-  onClose: (() => void) | null = null;
-
-  private allocPacketId(): number {
-    const id = this.nextPacketId;
-    this.nextPacketId = id >= 65535 ? 1 : id + 1;
-    return id;
+async function decryptEnvelope(
+  contentBase64: string,
+  secretKey: string,
+): Promise<DecryptedEnvelope | null> {
+  try {
+    const encrypted = base64ToUint8(contentBase64);
+    const plain = await decryptBytes(encrypted, secretKey);
+    const parsed = JSON.parse(new TextDecoder().decode(plain)) as DecryptedEnvelope;
+    if (!parsed || parsed.v !== 3) return null;
+    return parsed;
+  } catch {
+    return null;
   }
+}
 
-  async connect(timeoutMs = 7000): Promise<void> {
-    let lastError: Error = new Error('Unable to connect to relay');
-    for (const url of BROKER_URLS) {
-      if (this.closed) throw new Error('Client closed');
+function seenStorageKey(roomId: string): string {
+  return `${SEEN_IDS_KEY_PREFIX}${roomId}`;
+}
+
+function loadSeenIds(roomId: string): Set<string> {
+  try {
+    const raw = localStorage.getItem(seenStorageKey(roomId));
+    if (!raw) return new Set();
+    return new Set(JSON.parse(raw) as string[]);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveSeenId(roomId: string, orderId: string): void {
+  try {
+    const seen = loadSeenIds(roomId);
+    seen.add(orderId);
+    const trimmed = Array.from(seen).slice(-200);
+    localStorage.setItem(seenStorageKey(roomId), JSON.stringify(trimmed));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function openLocalChannel(roomId: string): BroadcastChannel | null {
+  if (typeof BroadcastChannel === 'undefined') return null;
+  try {
+    return new BroadcastChannel(`${LOCAL_CHANNEL_PREFIX}${roomId}`);
+  } catch {
+    return null;
+  }
+}
+
+function compressImageForOrder(file: File): Promise<CustomerOrderPhoto> {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
       try {
-        await this.connectSingle(url, timeoutMs);
-        return;
-      } catch (err) {
-        lastError = err instanceof Error ? err : new Error(String(err));
-      }
-    }
-    throw lastError;
-  }
-
-  private connectSingle(url: string, timeoutMs: number): Promise<void> {
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      const ws = new WebSocket(url, 'mqtt');
-      ws.binaryType = 'arraybuffer';
-
-      const timer = window.setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          try { ws.close(); } catch { /* ignore */ }
-          reject(new Error(`Timeout connecting to ${url}`));
+        const maxSide = 1600;
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        const width = Math.max(1, Math.round(img.width * scale));
+        const height = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas context unavailable'));
+          return;
         }
-      }, timeoutMs);
-
-      ws.onopen = () => {
-        this.ws = ws;
-        const clientId = `xp_${generateId()}${Math.random().toString(36).slice(2, 6)}`.slice(0, 22);
-        const varHdr = new Uint8Array([
-          0x00, 0x04, 0x4d, 0x51, 0x54, 0x54, // "MQTT"
-          0x04, // protocol level 4 (3.1.1)
-          0x02, // Clean session
-          (KEEPALIVE_SEC >> 8) & 0xff,
-          KEEPALIVE_SEC & 0xff,
-        ]);
-        ws.send(buildPacket(0x10, [varHdr, encodeUtf8Field(clientId)]));
-      };
-
-      ws.onmessage = (event) => {
-        const chunk = new Uint8Array(event.data as ArrayBuffer);
-        const merged = new Uint8Array(this.rxBuf.length + chunk.length);
-        merged.set(this.rxBuf, 0);
-        merged.set(chunk, this.rxBuf.length);
-        this.rxBuf = merged;
-
-        this.drainPackets((connOk, errMsg) => {
-          if (!settled) {
-            settled = true;
-            window.clearTimeout(timer);
-            if (connOk) {
-              this.startPing();
-              resolve();
-            } else {
-              try { ws.close(); } catch { /* ignore */ }
-              reject(new Error(errMsg || 'MQTT CONNACK rejected'));
-            }
-          }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+        resolve({
+          id: `ph_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          name: file.name || `photo-${Date.now()}.jpg`,
+          dataUrl,
+          fileSize: Math.round((dataUrl.length * 3) / 4),
+          type: 'image',
         });
-      };
-
-      ws.onerror = () => {
-        if (!settled) {
-          settled = true;
-          window.clearTimeout(timer);
-          reject(new Error(`WebSocket error on ${url}`));
-        }
-      };
-
-      ws.onclose = () => {
-        this.stopPing();
-        for (const [, w] of this.pubWaiters) {
-          w.reject(new Error('Relay connection closed'));
-        }
-        this.pubWaiters.clear();
-        if (!settled) {
-          settled = true;
-          window.clearTimeout(timer);
-          reject(new Error(`Closed before CONNACK on ${url}`));
-        } else {
-          this.ws = null;
-          if (!this.closed) this.onClose?.();
-        }
-      };
-    });
-  }
-
-  private drainPackets(onConnAck?: (ok: boolean, msg?: string) => void) {
-    while (this.rxBuf.length >= 2) {
-      let mult = 1;
-      let remLen = 0;
-      let idx = 1;
-      let incomplete = false;
-
-      while (idx <= 4) {
-        if (idx >= this.rxBuf.length) {
-          incomplete = true;
-          break;
-        }
-        const byte = this.rxBuf[idx++];
-        remLen += (byte & 127) * mult;
-        if ((byte & 128) === 0) break;
-        mult *= 128;
+      } catch (err) {
+        reject(err);
+      } finally {
+        URL.revokeObjectURL(objectUrl);
       }
-      if (incomplete || this.rxBuf.length < idx + remLen) break;
-
-      const headerByte = this.rxBuf[0];
-      const body = this.rxBuf.subarray(idx, idx + remLen);
-      this.rxBuf = this.rxBuf.subarray(idx + remLen);
-
-      const type = (headerByte >> 4) & 0x0f;
-      if (type === 2) {
-        // CONNACK
-        const code = body[1] ?? 1;
-        onConnAck?.(code === 0, code === 0 ? undefined : `CONNACK code ${code}`);
-      } else if (type === 3) {
-        // PUBLISH
-        const qos = (headerByte >> 1) & 0x03;
-        const retain = (headerByte & 0x01) === 1;
-        if (body.length < 2) continue;
-        const topicLen = (body[0] << 8) | body[1];
-        let pos = 2 + topicLen;
-        if (pos > body.length) continue;
-        const topic = new TextDecoder().decode(body.subarray(2, pos));
-        if (qos > 0) {
-          if (pos + 2 > body.length) continue;
-          const pid = (body[pos] << 8) | body[pos + 1];
-          pos += 2;
-          // Acknowledge QoS 1
-          this.ws?.send(new Uint8Array([0x40, 0x02, (pid >> 8) & 0xff, pid & 0xff]));
-        }
-        const payload = body.subarray(pos);
-        this.onMessage?.({ topic, payload, retain });
-      } else if (type === 4) {
-        // PUBACK
-        if (body.length >= 2) {
-          const pid = (body[0] << 8) | body[1];
-          const w = this.pubWaiters.get(pid);
-          if (w) {
-            this.pubWaiters.delete(pid);
-            w.resolve();
-          }
-        }
-      } else if (type === 9) {
-        // SUBACK
-        if (body.length >= 2) {
-          const pid = (body[0] << 8) | body[1];
-          const cb = this.subWaiters.get(pid);
-          if (cb) {
-            this.subWaiters.delete(pid);
-            cb();
-          }
-        }
-      }
-    }
-  }
-
-  private startPing() {
-    this.stopPing();
-    this.pingTimer = window.setInterval(() => {
-      if (this.ws?.readyState === WebSocket.OPEN) {
-        this.ws.send(new Uint8Array([0xc0, 0x00]));
-      }
-    }, 18000);
-  }
-
-  private stopPing() {
-    if (this.pingTimer !== null) {
-      window.clearInterval(this.pingTimer);
-      this.pingTimer = null;
-    }
-  }
-
-  subscribe(topic: string): Promise<void> {
-    return new Promise((resolve, reject) => {
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-        reject(new Error('Not connected'));
-        return;
-      }
-      const pid = this.allocPacketId();
-      const pidBytes = new Uint8Array([(pid >> 8) & 0xff, pid & 0xff]);
-      const qosByte = new Uint8Array([0x01]);
-      this.subWaiters.set(pid, resolve);
-      this.ws.send(buildPacket(0x82, [pidBytes, encodeUtf8Field(topic), qosByte]));
-      window.setTimeout(() => {
-        if (this.subWaiters.has(pid)) {
-          this.subWaiters.delete(pid);
-          resolve();
-        }
-      }, 4000);
-    });
-  }
-
-  publish(topic: string, payload: Uint8Array, options: { qos?: 0 | 1; retain?: boolean } = {}): Promise<void> {
-    const qos = options.qos ?? 1;
-    const retain = options.retain ?? false;
-    const firstByte = 0x30 | (qos << 1) | (retain ? 1 : 0);
-
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      return Promise.reject(new Error('Relay offline'));
-    }
-
-    if (qos === 0) {
-      this.ws.send(buildPacket(firstByte, [encodeUtf8Field(topic), payload]));
-      return Promise.resolve();
-    }
-
-    const pid = this.allocPacketId();
-    const pidBytes = new Uint8Array([(pid >> 8) & 0xff, pid & 0xff]);
-    return new Promise((resolve, reject) => {
-      const timer = window.setTimeout(() => {
-        if (this.pubWaiters.has(pid)) {
-          this.pubWaiters.delete(pid);
-          reject(new Error('Relay PUBACK timeout'));
-        }
-      }, 12000);
-      this.pubWaiters.set(pid, {
-        resolve: () => {
-          window.clearTimeout(timer);
-          resolve();
-        },
-        reject: (err) => {
-          window.clearTimeout(timer);
-          reject(err);
-        },
-      });
-      this.ws!.send(buildPacket(firstByte, [encodeUtf8Field(topic), pidBytes, payload]));
-    });
-  }
-
-  close() {
-    this.closed = true;
-    this.stopPing();
-    try {
-      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-        this.ws.send(new Uint8Array([0xe0, 0x00])); // DISCONNECT
-      }
-      this.ws?.close();
-    } catch {
-      // ignore
-    }
-    this.ws = null;
-  }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error(`Unable to read image: ${file.name}`));
+    };
+    img.src = objectUrl;
+  });
 }
 
-// ============================================================
-// Customer Image / PDF Preparation (crisp & fast transfer)
-// ============================================================
-
-async function compressImageForOrder(file: File): Promise<CustomerOrderPhoto> {
-  const dataUrl = await new Promise<string>((resolve, reject) => {
+function readPdfForOrder(file: File): Promise<CustomerOrderPhoto> {
+  return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error(`Failed to read ${file.name}`));
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!dataUrl) {
+        reject(new Error(`Unable to read PDF: ${file.name}`));
+        return;
+      }
+      resolve({
+        id: `pdf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        name: file.name || `document-${Date.now()}.pdf`,
+        dataUrl,
+        fileSize: file.size,
+        type: 'pdf',
+      });
+    };
+    reader.onerror = () => reject(new Error(`Failed reading ${file.name}`));
     reader.readAsDataURL(file);
   });
-
-  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-    const el = new Image();
-    el.onload = () => resolve(el);
-    el.onerror = () => reject(new Error(`Invalid image ${file.name}`));
-    el.src = dataUrl;
-  });
-
-  const maxSide = 2000;
-  let w = img.naturalWidth || 1000;
-  let h = img.naturalHeight || 1400;
-  if (w > maxSide || h > maxSide) {
-    const ratio = Math.min(maxSide / w, maxSide / h);
-    w = Math.round(w * ratio);
-    h = Math.round(h * ratio);
-  }
-
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Canvas unavailable');
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, w, h);
-  ctx.drawImage(img, 0, 0, w, h);
-
-  const compressed = canvas.toDataURL('image/jpeg', 0.86);
-  const approxSize = Math.round((compressed.length * 3) / 4);
-  return {
-    id: generateId(),
-    name: file.name,
-    dataUrl: compressed,
-    fileSize: approxSize,
-    type: 'image',
-  };
 }
 
 export async function prepareCustomerFiles(files: File[]): Promise<CustomerOrderPhoto[]> {
-  const photos: CustomerOrderPhoto[] = [];
+  const results: CustomerOrderPhoto[] = [];
   for (const file of files) {
     if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
-      const rendered = await renderPdfToImages(file, 1.6);
-      for (const rp of rendered) {
-        photos.push({
-          id: generateId(),
-          name: rendered.length > 1 ? `${file.name} (p${rp.pageIndex + 1})` : file.name,
-          dataUrl: rp.dataUrl,
-          fileSize: Math.round((rp.dataUrl.length * 3) / 4),
-          type: 'pdf',
-        });
+      if (file.size > 4 * 1024 * 1024) {
+        throw new Error(`"${file.name}" is larger than 4 MB. Use WhatsApp for very large PDFs.`);
       }
+      results.push(await readPdfForOrder(file));
     } else if (file.type.startsWith('image/')) {
-      photos.push(await compressImageForOrder(file));
+      results.push(await compressImageForOrder(file));
     }
   }
-  return photos;
+  return results;
 }
 
-// ============================================================
-// Customer Sender: Send Encrypted Order to Counter Xerox App
-// ============================================================
+function pruneStalePendingChunks(): void {
+  const cutoff = Date.now() - ORDER_LOOKBACK_SEC * 1000;
+  for (const [key, group] of pendingChunkGroups.entries()) {
+    if (group.updatedAt < cutoff) {
+      pendingChunkGroups.delete(key);
+    }
+  }
+}
+
+async function publishToAnyRelay(
+  pool: SimplePool,
+  event: Event,
+  timeoutMs = 10000,
+): Promise<boolean> {
+  const attempts = pool.publish(NOSTR_RELAYS, event);
+  if (attempts.length === 0) return false;
+
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    let rejections = 0;
+
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(false);
+      }
+    }, timeoutMs);
+
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(ok);
+    };
+
+    for (const attempt of attempts) {
+      attempt.then(
+        () => finish(true),
+        () => {
+          rejections += 1;
+          if (rejections >= attempts.length) {
+            finish(false);
+          }
+        },
+      );
+    }
+  });
+}
+
+function createSignedEvent(
+  dTag: string,
+  topicTag: string,
+  content: string,
+  ttlSec: number,
+): Event {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const sk = generateSecretKey();
+  return finalizeEvent(
+    {
+      kind: NOSTR_APP_KIND,
+      created_at: nowSec,
+      tags: [
+        ['d', dTag],
+        ['t', topicTag],
+        ['expiration', String(nowSec + ttlSec)],
+      ],
+      content,
+    },
+    sk,
+  );
+}
+
+async function consumeOrderChunkEvent(
+  ev: Event,
+  roomId: string,
+  secretKey: string,
+  seenOrderIds: Set<string>,
+  onCompleteOrder: (order: CustomerOrder) => void,
+): Promise<void> {
+  const envelope = await decryptEnvelope(ev.content, secretKey);
+  if (!envelope || envelope.kind !== 'chunk') return;
+
+  const { orderId, index, total, data } = envelope;
+  if (!orderId || total <= 0 || index < 0 || index >= total) return;
+  if (seenOrderIds.has(orderId)) return;
+
+  const chunkKey = `${roomId}:${orderId}`;
+  let group = pendingChunkGroups.get(chunkKey);
+  if (!group || group.total !== total) {
+    group = { total, chunks: new Map(), updatedAt: Date.now() };
+    pendingChunkGroups.set(chunkKey, group);
+  }
+  group.updatedAt = Date.now();
+  if (!group.chunks.has(index)) {
+    group.chunks.set(index, base64ToUint8(data));
+  }
+
+  if (group.chunks.size < total) return;
+
+  // Assemble ordered chunks
+  let totalBytes = 0;
+  for (let i = 0; i < total; i += 1) {
+    const part = group.chunks.get(i);
+    if (!part) return;
+    totalBytes += part.length;
+  }
+
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (let i = 0; i < total; i += 1) {
+    const part = group.chunks.get(i)!;
+    combined.set(part, offset);
+    offset += part.length;
+  }
+
+  pendingChunkGroups.delete(chunkKey);
+  pruneStalePendingChunks();
+
+  try {
+    const order = JSON.parse(new TextDecoder().decode(combined)) as CustomerOrder;
+    if (!order || order.id !== orderId || !Array.isArray(order.photos)) return;
+    if (seenOrderIds.has(order.id)) return;
+    seenOrderIds.add(order.id);
+    saveSeenId(roomId, order.id);
+    onCompleteOrder(order);
+  } catch {
+    // ignore malformed order JSON
+  }
+}
 
 export interface SendOrderProgress {
   percent: number;
@@ -475,7 +453,8 @@ export async function sendCustomerOrder(params: {
   onProgress?: (p: SendOrderProgress) => void;
 }): Promise<{ orderId: string; confirmedByShop: boolean }> {
   const { roomId, secretKey, customerName, copies, photos, onProgress } = params;
-  const orderId = `xp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const orderId = `ord_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
   const order: CustomerOrder = {
     id: orderId,
     customerName: customerName.trim(),
@@ -485,144 +464,276 @@ export async function sendCustomerOrder(params: {
     read: false,
   };
 
-  onProgress?.({ percent: 8, label: 'Encrypting documents locally…' });
-  const rawJson = new TextEncoder().encode(JSON.stringify(order));
+  onProgress?.({ percent: 8, label: 'Encrypting documents...' });
 
-  // Mirror over BroadcastChannel for instant same-browser testing
-  let confirmedByShop = false;
-  let bc: BroadcastChannel | null = null;
-  try {
-    if (typeof BroadcastChannel !== 'undefined') {
-      bc = new BroadcastChannel(`xerox-point-${roomId}`);
-      bc.onmessage = (e) => {
-        if (e.data?.type === 'ack' && e.data?.orderId === orderId) {
-          confirmedByShop = true;
-        }
-      };
-      bc.postMessage({ type: 'order', order });
-    }
-  } catch {
-    // ignore BroadcastChannel failures
-  }
+  const tags = await deriveRelayTags(roomId, secretKey);
+  const rawBytes = new TextEncoder().encode(JSON.stringify(order));
+  const totalChunks = Math.max(1, Math.ceil(rawBytes.length / CHUNK_RAW_BYTES));
 
-  // Split into encrypted chunks and publish over WSS MQTT with retain=true
-  // (The Shopkeeper app deletes every retained packet the instant it saves the order)
-  const totalChunks = Math.max(1, Math.ceil(rawJson.length / CHUNK_BYTE_LIMIT));
-  const client = new MiniMqttClient();
-
-  try {
-    onProgress?.({ percent: 15, label: 'Connecting to counter relay…' });
-    await client.connect();
-
-    client.onMessage = ({ topic }) => {
-      if (topic === `xp1/${roomId}/ack/${orderId}`) {
-        confirmedByShop = true;
+  // Mirror immediately on same-browser tabs via BroadcastChannel
+  let localConfirmed = false;
+  const channel = openLocalChannel(roomId);
+  const waitForLocalAck = new Promise<void>((resolve) => {
+    if (!channel) return;
+    channel.onmessage = (e: MessageEvent<LocalChannelMessage>) => {
+      if (e.data?.type === 'ack' && e.data.orderId === orderId) {
+        localConfirmed = true;
+        resolve();
       }
     };
-    await client.subscribe(`xp1/${roomId}/ack/${orderId}`);
+    channel.postMessage({ type: 'order', order } satisfies LocalChannelMessage);
+  });
 
-    for (let i = 0; i < totalChunks; i++) {
-      const slice = rawJson.subarray(i * CHUNK_BYTE_LIMIT, Math.min(rawJson.length, (i + 1) * CHUNK_BYTE_LIMIT));
-      const encChunk = await encryptBytes(slice, secretKey);
-      await client.publish(`xp1/${roomId}/c/${orderId}/${i}`, encChunk, { qos: 1, retain: true });
-      const pct = 20 + Math.round(((i + 1) / totalChunks) * 65);
-      onProgress?.({ percent: pct, label: `Sending packet ${i + 1} of ${totalChunks}…` });
-    }
+  const pool = new SimplePool({ enablePing: false, enableReconnect: false });
+  let ackSub: SubCloser | null = null;
+  let relayConfirmed = false;
 
-    const manifest = new TextEncoder().encode(
-      JSON.stringify({ orderId, totalChunks, createdAt: order.createdAt })
-    );
-    const encManifest = await encryptBytes(manifest, secretKey);
-    await client.publish(`xp1/${roomId}/m/${orderId}`, encManifest, { qos: 1, retain: true });
-    onProgress?.({ percent: 94, label: 'Confirming with Xerox Editor counter…' });
-
-    // Wait briefly (up to 3.5s) to catch instant shopkeeper ACK if online right now
-    const waitStart = Date.now();
-    while (!confirmedByShop && Date.now() - waitStart < 3500) {
-      await new Promise(r => window.setTimeout(r, 200));
-    }
-
-    onProgress?.({
-      percent: 100,
-      label: confirmedByShop ? 'Received by Xerox Counter!' : 'Queued securely for counter pickup!',
+  try {
+    // Listen for live ACK while uploading chunks
+    const nowSec = Math.floor(Date.now() / 1000);
+    let resolveAckWait!: () => void;
+    const ackPromise = new Promise<void>((resolve) => {
+      resolveAckWait = resolve;
     });
-    return { orderId, confirmedByShop };
+
+    ackSub = pool.subscribe(
+      NOSTR_RELAYS,
+      {
+        kinds: [NOSTR_APP_KIND],
+        '#t': [tags.ackTag],
+        since: nowSec - 15,
+      },
+      {
+        onevent: async (ev) => {
+          const env = await decryptEnvelope(ev.content, secretKey);
+          if (env?.kind === 'ack' && env.orderId === orderId) {
+            relayConfirmed = true;
+            resolveAckWait();
+          }
+        },
+      },
+    );
+
+    let publishedCount = 0;
+    for (let i = 0; i < totalChunks; i += 1) {
+      const start = i * CHUNK_RAW_BYTES;
+      const end = Math.min(rawBytes.length, start + CHUNK_RAW_BYTES);
+      const slice = rawBytes.subarray(start, end);
+      const encryptedContent = await encryptEnvelope(
+        {
+          v: 3,
+          kind: 'chunk',
+          orderId,
+          index: i,
+          total: totalChunks,
+          data: uint8ToBase64(slice),
+        },
+        secretKey,
+      );
+
+      const ev = createSignedEvent(
+        `${orderId}:${i}`,
+        tags.roomTag,
+        encryptedContent,
+        ORDER_TTL_SEC,
+      );
+
+      const ok = await publishToAnyRelay(pool, ev, 10000);
+      if (!ok) {
+        throw new Error(
+          'Could not reach relay servers. Check mobile internet and tap Send again.',
+        );
+      }
+
+      publishedCount += 1;
+      const pct = Math.min(90, 15 + Math.round((publishedCount / totalChunks) * 75));
+      onProgress?.({
+        percent: pct,
+        label: totalChunks > 1 ? `Sending part ${publishedCount} of ${totalChunks}...` : 'Uploading to counter...',
+      });
+    }
+
+    onProgress?.({ percent: 94, label: 'Confirming with counter...' });
+
+    // Wait briefly (up to 1.8s) to see if shopkeeper app is already open and ACKs live
+    await Promise.race([
+      ackPromise,
+      waitForLocalAck,
+      new Promise<void>((resolve) => setTimeout(resolve, 1800)),
+    ]);
+
+    onProgress?.({ percent: 100, label: 'Delivered' });
+    return {
+      orderId,
+      confirmedByShop: relayConfirmed || localConfirmed,
+    };
   } finally {
-    client.close();
-    bc?.close();
+    try {
+      ackSub?.close();
+    } catch {
+      // ignore
+    }
+    try {
+      pool.destroy();
+    } catch {
+      // ignore
+    }
+    channel?.close();
   }
 }
 
-/**
- * Checks whether the shopkeeper's Xerox Editor counter app sent a recent heartbeat.
- */
 export function watchShopPresence(
   roomId: string,
-  onOnlineChange: (online: boolean) => void
+  secretKey: string,
+  onOnlineChange: (online: boolean) => void,
 ): () => void {
-  let stopped = false;
-  let client: MiniMqttClient | null = null;
-  let bc: BroadcastChannel | null = null;
-  let lastSeen = 0;
+  let disposed = false;
+  let lastPingAt = 0;
+  let sub: SubCloser | null = null;
+  let pool: SimplePool | null = null;
+  const channel = openLocalChannel(roomId);
 
-  const checkTimer = window.setInterval(() => {
-    onOnlineChange(lastSeen > 0 && Date.now() - lastSeen < 55000);
-  }, 5000);
-
-  try {
-    if (typeof BroadcastChannel !== 'undefined') {
-      bc = new BroadcastChannel(`xerox-point-${roomId}`);
-      bc.onmessage = (e) => {
-        if (e.data?.type === 'ping') {
-          lastSeen = Date.now();
-          onOnlineChange(true);
-        }
-      };
-      bc.postMessage({ type: 'who' });
+  const markAlive = (at: number) => {
+    if (disposed) return;
+    if (Date.now() - at < 90000 && at >= lastPingAt) {
+      lastPingAt = at;
+      onOnlineChange(true);
     }
-  } catch {
-    // ignore
-  }
+  };
 
-  (async () => {
-    const c = new MiniMqttClient();
-    client = c;
-    c.onMessage = ({ topic, payload }) => {
-      if (topic === `xp1/${roomId}/ping` && payload.length > 0) {
-        try {
-          const ts = Number(new TextDecoder().decode(payload));
-          if (!Number.isNaN(ts) && Date.now() - ts < 55000) {
-            lastSeen = ts;
-            onOnlineChange(true);
-          }
-        } catch {
-          // ignore
-        }
+  if (channel) {
+    channel.onmessage = (e: MessageEvent<LocalChannelMessage>) => {
+      if (e.data?.type === 'ping') {
+        markAlive(e.data.at);
       }
     };
+  }
+
+  const handlePresenceEvent = async (ev: Event) => {
+    const env = await decryptEnvelope(ev.content, secretKey);
+    if (env?.kind === 'presence') {
+      markAlive(env.at);
+    }
+  };
+
+  void (async () => {
+    const tags = await deriveRelayTags(roomId, secretKey);
+    if (disposed) return;
+
+    pool = new SimplePool({ enablePing: true, enableReconnect: true });
+    const sinceSec = Math.floor(Date.now() / 1000) - 90;
+
+    sub = pool.subscribe(
+      NOSTR_RELAYS,
+      {
+        kinds: [NOSTR_APP_KIND],
+        '#t': [tags.presenceTag],
+        since: sinceSec,
+        limit: 5,
+      },
+      {
+        onevent: (ev) => {
+          void handlePresenceEvent(ev);
+        },
+      },
+    );
+
     try {
-      await c.connect(6000);
-      if (stopped) {
-        c.close();
-        return;
+      const existing = await pool.querySync(
+        NOSTR_RELAYS,
+        {
+          kinds: [NOSTR_APP_KIND],
+          '#t': [tags.presenceTag],
+          since: sinceSec,
+          limit: 5,
+        },
+        { maxWait: 4000 },
+      );
+      for (const ev of existing) {
+        await handlePresenceEvent(ev);
       }
-      await c.subscribe(`xp1/${roomId}/ping`);
     } catch {
-      onOnlineChange(false);
+      // ignore initial query failure
     }
   })();
 
+  const stalenessTimer = window.setInterval(() => {
+    if (lastPingAt > 0 && Date.now() - lastPingAt > 95000) {
+      onOnlineChange(false);
+    }
+  }, 10000);
+
   return () => {
-    stopped = true;
-    window.clearInterval(checkTimer);
-    client?.close();
-    bc?.close();
+    disposed = true;
+    window.clearInterval(stalenessTimer);
+    channel?.close();
+    try {
+      sub?.close();
+    } catch {
+      // ignore
+    }
+    try {
+      pool?.destroy();
+    } catch {
+      // ignore
+    }
   };
 }
 
-// ============================================================
-// Shopkeeper Listener: Receives Encrypted Orders into Inbox
-// ============================================================
+export async function pullShopOrdersOnce(
+  roomId: string,
+  secretKey: string,
+  onOrder: (order: CustomerOrder) => void,
+): Promise<boolean> {
+  const tags = await deriveRelayTags(roomId, secretKey);
+  const seenOrderIds = loadSeenIds(roomId);
+  const pool = new SimplePool({ enablePing: false, enableReconnect: false });
+  const channel = openLocalChannel(roomId);
+
+  try {
+    const sinceSec = Math.floor(Date.now() / 1000) - ORDER_LOOKBACK_SEC;
+    const events = await pool.querySync(
+      NOSTR_RELAYS,
+      {
+        kinds: [NOSTR_APP_KIND],
+        '#t': [tags.roomTag],
+        since: sinceSec,
+      },
+      { maxWait: 6000 },
+    );
+
+    const anyConnected = Array.from(pool.listConnectionStatus().values()).some(Boolean);
+    const ackQueue: string[] = [];
+
+    for (const ev of events) {
+      await consumeOrderChunkEvent(ev, roomId, secretKey, seenOrderIds, (order) => {
+        onOrder(order);
+        ackQueue.push(order.id);
+      });
+    }
+
+    for (const orderId of ackQueue) {
+      channel?.postMessage({ type: 'ack', orderId } satisfies LocalChannelMessage);
+      const ackContent = await encryptEnvelope(
+        { v: 3, kind: 'ack', orderId, at: Date.now() },
+        secretKey,
+      );
+      const ackEv = createSignedEvent(`ack:${orderId}`, tags.ackTag, ackContent, 600);
+      void publishToAnyRelay(pool, ackEv, 4000);
+    }
+
+    return anyConnected || events.length > 0;
+  } catch {
+    return false;
+  } finally {
+    try {
+      pool.destroy();
+    } catch {
+      // ignore
+    }
+    channel?.close();
+  }
+}
 
 export function startShopRelayListener(params: {
   roomId: string;
@@ -631,190 +742,169 @@ export function startShopRelayListener(params: {
   onStatusChange?: (online: boolean) => void;
 }): () => void {
   const { roomId, secretKey, onOrder, onStatusChange } = params;
-  let stopped = false;
-  let client: MiniMqttClient | null = null;
-  let pingTimer: number | null = null;
-  let reconnectTimer: number | null = null;
+  let disposed = false;
+  let sub: SubCloser | null = null;
+  let pool: SimplePool | null = null;
+  let tags: RelayTags | null = null;
+  const seenEventIds = new Set<string>();
+  const seenOrderIds = loadSeenIds(roomId);
+  const channel = openLocalChannel(roomId);
 
-  const pendingOrders = new Map<
-    string,
-    {
-      totalChunks?: number;
-      chunks: Map<number, Uint8Array>;
-      assembling?: boolean;
-    }
-  >();
+  const updateConnectionStatus = () => {
+    if (disposed || !pool) return;
+    const anyConnected = Array.from(pool.listConnectionStatus().values()).some(Boolean);
+    onStatusChange?.(anyConnected);
+  };
 
-  const deliveredIds = new Set<string>();
-
-  const tryAssemble = async (orderId: string, activeClient: MiniMqttClient) => {
-    const entry = pendingOrders.get(orderId);
-    if (!entry || entry.assembling || typeof entry.totalChunks !== 'number') return;
-    if (entry.chunks.size < entry.totalChunks) return;
-    entry.assembling = true;
-
+  const emitAckForOrder = async (orderId: string) => {
+    channel?.postMessage({ type: 'ack', orderId } satisfies LocalChannelMessage);
+    if (!pool || !tags || disposed) return;
     try {
-      const plainParts: Uint8Array[] = [];
-      let totalLen = 0;
-      for (let i = 0; i < entry.totalChunks; i++) {
-        const enc = entry.chunks.get(i);
-        if (!enc) {
-          entry.assembling = false;
-          return;
-        }
-        const dec = await decryptBytes(enc, secretKey);
-        plainParts.push(dec);
-        totalLen += dec.length;
-      }
-
-      const joined = new Uint8Array(totalLen);
-      let pos = 0;
-      for (const part of plainParts) {
-        joined.set(part, pos);
-        pos += part.length;
-      }
-
-      const parsed = JSON.parse(new TextDecoder().decode(joined)) as CustomerOrder;
-      pendingOrders.delete(orderId);
-
-      if (!deliveredIds.has(orderId)) {
-        deliveredIds.add(orderId);
-        onOrder({ ...parsed, read: false });
-      }
-
-      // Confirm receipt to customer and wipe retained packets from public broker immediately
-      const empty = new Uint8Array(0);
-      await activeClient.publish(`xp1/${roomId}/ack/${orderId}`, new Uint8Array([1]), { qos: 1, retain: false }).catch(() => {});
-      await activeClient.publish(`xp1/${roomId}/m/${orderId}`, empty, { qos: 1, retain: true }).catch(() => {});
-      for (let i = 0; i < entry.totalChunks; i++) {
-        await activeClient.publish(`xp1/${roomId}/c/${orderId}/${i}`, empty, { qos: 1, retain: true }).catch(() => {});
-      }
+      const ackContent = await encryptEnvelope(
+        { v: 3, kind: 'ack', orderId, at: Date.now() },
+        secretKey,
+      );
+      const ackEv = createSignedEvent(`ack:${orderId}`, tags.ackTag, ackContent, 600);
+      await publishToAnyRelay(pool, ackEv, 4000);
     } catch {
-      // Mismatched secretKey or corrupted packet: drop cleanly
-      pendingOrders.delete(orderId);
+      // ignore ACK failures
     }
   };
 
-  // BroadcastChannel listener for same-browser / local testing
-  let bc: BroadcastChannel | null = null;
-  try {
-    if (typeof BroadcastChannel !== 'undefined') {
-      bc = new BroadcastChannel(`xerox-point-${roomId}`);
-      bc.onmessage = (e) => {
-        if (e.data?.type === 'order' && e.data?.order) {
-          const order = e.data.order as CustomerOrder;
-          if (!deliveredIds.has(order.id)) {
-            deliveredIds.add(order.id);
-            onOrder({ ...order, read: false });
-          }
-          bc?.postMessage({ type: 'ack', orderId: order.id });
-        } else if (e.data?.type === 'who') {
-          bc?.postMessage({ type: 'ping' });
-        }
-      };
-      bc.postMessage({ type: 'ping' });
+  const acceptOrder = (order: CustomerOrder, sendAck: boolean) => {
+    if (disposed) return;
+    if (seenOrderIds.has(order.id)) return;
+    seenOrderIds.add(order.id);
+    saveSeenId(roomId, order.id);
+    onOrder(order);
+    if (sendAck) {
+      void emitAckForOrder(order.id);
     }
-  } catch {
-    // ignore
+  };
+
+  const handleRelayEvent = async (ev: Event) => {
+    if (disposed || seenEventIds.has(ev.id)) return;
+    seenEventIds.add(ev.id);
+    await consumeOrderChunkEvent(ev, roomId, secretKey, seenOrderIds, (order) => {
+      if (disposed) return;
+      onOrder(order);
+      void emitAckForOrder(order.id);
+    });
+  };
+
+  const publishPresence = async () => {
+    if (disposed || !pool || !tags) return;
+    channel?.postMessage({ type: 'ping', at: Date.now() } satisfies LocalChannelMessage);
+    try {
+      const pingContent = await encryptEnvelope(
+        { v: 3, kind: 'presence', at: Date.now() },
+        secretKey,
+      );
+      const dTag = `ping:${Date.now()}:${Math.random().toString(36).slice(2, 6)}`;
+      const pingEv = createSignedEvent(dTag, tags.presenceTag, pingContent, 120);
+      await publishToAnyRelay(pool, pingEv, 4000);
+    } catch {
+      // ignore presence ping errors
+    }
+  };
+
+  const fetchMissedOrders = async () => {
+    if (disposed || !pool || !tags) return;
+    try {
+      const sinceSec = Math.floor(Date.now() / 1000) - ORDER_LOOKBACK_SEC;
+      const events = await pool.querySync(
+        NOSTR_RELAYS,
+        {
+          kinds: [NOSTR_APP_KIND],
+          '#t': [tags.roomTag],
+          since: sinceSec,
+        },
+        { maxWait: 5000 },
+      );
+      for (const ev of events) {
+        await handleRelayEvent(ev);
+      }
+      updateConnectionStatus();
+    } catch {
+      updateConnectionStatus();
+    }
+  };
+
+  if (channel) {
+    channel.onmessage = (e: MessageEvent<LocalChannelMessage>) => {
+      if (e.data?.type === 'order' && e.data.order) {
+        acceptOrder(e.data.order, true);
+      }
+    };
   }
 
-  const connectAndListen = async () => {
-    if (stopped) return;
-    const c = new MiniMqttClient();
-    client = c;
+  void (async () => {
+    tags = await deriveRelayTags(roomId, secretKey);
+    if (disposed) return;
 
-    c.onMessage = ({ topic, payload }) => {
-      if (payload.length === 0) return; // retained deletion marker
-      const prefix = `xp1/${roomId}/`;
-      if (!topic.startsWith(prefix)) return;
-      const rest = topic.slice(prefix.length);
+    pool = new SimplePool({ enablePing: true, enableReconnect: true });
+    const sinceSec = Math.floor(Date.now() / 1000) - ORDER_LOOKBACK_SEC;
 
-      if (rest.startsWith('c/')) {
-        // c/{orderId}/{index}
-        const parts = rest.split('/');
-        const orderId = parts[1];
-        const idx = Number(parts[2]);
-        if (!orderId || Number.isNaN(idx)) return;
-        const entry = pendingOrders.get(orderId) ?? { chunks: new Map<number, Uint8Array>() };
-        entry.chunks.set(idx, payload);
-        pendingOrders.set(orderId, entry);
-        void tryAssemble(orderId, c);
-      } else if (rest.startsWith('m/')) {
-        // m/{orderId}
-        const orderId = rest.slice(2);
-        if (!orderId) return;
-        (async () => {
-          try {
-            const plain = await decryptBytes(payload, secretKey);
-            const meta = JSON.parse(new TextDecoder().decode(plain)) as { totalChunks: number };
-            const entry = pendingOrders.get(orderId) ?? { chunks: new Map<number, Uint8Array>() };
-            entry.totalChunks = meta.totalChunks;
-            pendingOrders.set(orderId, entry);
-            await tryAssemble(orderId, c);
-          } catch {
-            // ignore packets encrypted with a different key
-          }
-        })();
-      }
-    };
+    sub = pool.subscribe(
+      NOSTR_RELAYS,
+      {
+        kinds: [NOSTR_APP_KIND],
+        '#t': [tags.roomTag],
+        since: sinceSec,
+      },
+      {
+        onevent: (ev) => {
+          void handleRelayEvent(ev);
+        },
+        oneose: () => {
+          updateConnectionStatus();
+          void publishPresence();
+        },
+      },
+    );
 
-    c.onClose = () => {
-      onStatusChange?.(false);
-      if (pingTimer !== null) {
-        window.clearInterval(pingTimer);
-        pingTimer = null;
-      }
-      if (!stopped) {
-        reconnectTimer = window.setTimeout(connectAndListen, 4000);
-      }
-    };
+    // Fetch stored missed events cleanly on startup & verify connection state
+    await fetchMissedOrders();
+    void publishPresence();
+  })();
 
-    try {
-      await c.connect(7000);
-      if (stopped) {
-        c.close();
-        return;
-      }
-      await c.subscribe(`xp1/${roomId}/c/#`);
-      await c.subscribe(`xp1/${roomId}/m/#`);
-      onStatusChange?.(true);
+  const syncTimer = window.setInterval(() => {
+    updateConnectionStatus();
+    void fetchMissedOrders();
+  }, 15000);
 
-      const sendPing = () => {
-        const tsBytes = new TextEncoder().encode(String(Date.now()));
-        void c.publish(`xp1/${roomId}/ping`, tsBytes, { qos: 0, retain: true }).catch(() => {});
-      };
-      sendPing();
-      pingTimer = window.setInterval(sendPing, 22000);
-    } catch {
-      onStatusChange?.(false);
-      if (!stopped) {
-        reconnectTimer = window.setTimeout(connectAndListen, 6000);
-      }
-    }
+  const presenceTimer = window.setInterval(() => {
+    void publishPresence();
+  }, 35000);
+
+  const handleWake = () => {
+    if (document.visibilityState === 'hidden') return;
+    void fetchMissedOrders();
+    void publishPresence();
   };
 
-  void connectAndListen();
-
-  const onVis = () => {
-    if (document.visibilityState === 'visible' && !stopped) {
-      if (reconnectTimer !== null) {
-        window.clearTimeout(reconnectTimer);
-        reconnectTimer = null;
-      }
-      if (!client) {
-        void connectAndListen();
-      }
-    }
-  };
-  document.addEventListener('visibilitychange', onVis);
+  window.addEventListener('focus', handleWake);
+  window.addEventListener('online', handleWake);
+  document.addEventListener('visibilitychange', handleWake);
 
   return () => {
-    stopped = true;
-    document.removeEventListener('visibilitychange', onVis);
-    if (pingTimer !== null) window.clearInterval(pingTimer);
-    if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
-    client?.close();
-    bc?.close();
+    disposed = true;
     onStatusChange?.(false);
+    window.clearInterval(syncTimer);
+    window.clearInterval(presenceTimer);
+    window.removeEventListener('focus', handleWake);
+    window.removeEventListener('online', handleWake);
+    document.removeEventListener('visibilitychange', handleWake);
+    channel?.close();
+    try {
+      sub?.close();
+    } catch {
+      // ignore
+    }
+    try {
+      pool?.destroy();
+    } catch {
+      // ignore
+    }
   };
 }

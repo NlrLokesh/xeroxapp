@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Image, Upload, User, Minus, Plus, CheckCircle2, Send,
-  X, FilePlus, ShieldCheck, Sparkles, FileText, AlertCircle, RotateCcw
+  X, FilePlus, ShieldCheck, Sparkles, FileText, AlertCircle, RotateCcw, Link2
 } from 'lucide-react';
 import { CustomerOrderPhoto } from '../types';
 import { DEFAULT_SHOP_WHATSAPP, loadShopConfig, normalizeWhatsAppDigits } from '../utils/storage';
@@ -12,16 +12,19 @@ import { cn, formatFileSize } from '../utils/helpers';
 const NAME_STORAGE_KEY = 'xerox-point-customer-name';
 
 export default function CustomerPortalPage() {
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const fallbackConfig = useMemo(() => loadShopConfig(), []);
 
   // Read QR parameters (or fall back to local shop config when testing locally)
+  const hasQrLink = Boolean(searchParams.get('r') && searchParams.get('k'));
   const roomId = searchParams.get('r') || fallbackConfig.roomId;
   const secretKey = searchParams.get('k') || fallbackConfig.secretKey;
   const shopName = (searchParams.get('s') || fallbackConfig.shopName || 'XEROX POINT').trim();
   const whatsappDigits = normalizeWhatsAppDigits(
     searchParams.get('w') || fallbackConfig.whatsappNumber || DEFAULT_SHOP_WHATSAPP
   ) || DEFAULT_SHOP_WHATSAPP;
+  const [pasteUrl, setPasteUrl] = useState('');
 
   const [customerName, setCustomerName] = useState<string>(() => {
     try {
@@ -60,9 +63,30 @@ export default function CustomerPortalPage() {
   }, [customerName]);
 
   useEffect(() => {
-    if (!roomId) return;
-    return watchShopPresence(roomId, setShopOnline);
-  }, [roomId]);
+    if (!roomId || !secretKey) return;
+    return watchShopPresence(roomId, secretKey, setShopOnline);
+  }, [roomId, secretKey]);
+
+  const handleLinkFromPaste = () => {
+    const trimmed = pasteUrl.trim();
+    if (!trimmed) return;
+    try {
+      const qIdx = trimmed.indexOf('?');
+      const qs = qIdx >= 0 ? trimmed.slice(qIdx) : trimmed;
+      const p = new URLSearchParams(qs);
+      const r = p.get('r');
+      const k = p.get('k');
+      if (r && k) {
+        navigate(`/send?${p.toString()}`, { replace: true });
+        setPasteUrl('');
+        setErrorMsg(null);
+        return;
+      }
+      setErrorMsg('Invalid counter link. Scan the Counter QR code or paste the full Copy URL.');
+    } catch {
+      setErrorMsg('Could not read that counter link.');
+    }
+  };
 
   const handleStageMouseMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === 'touch') return;
@@ -260,6 +284,34 @@ export default function CustomerPortalPage() {
             />
           </div>
         </header>
+
+        {/* Unlinked counter notice if opened directly without scanning QR */}
+        {!hasQrLink && !sentResult && (
+          <div className="rounded-2xl bg-amber-500/10 border border-amber-400/35 px-3.5 py-2.5 space-y-2">
+            <p className="text-[11px] text-amber-200 flex items-start gap-1.5">
+              <Link2 size={13} className="text-amber-400 flex-shrink-0 mt-0.5" />
+              <span>
+                Open via your shop&apos;s <strong>Counter QR</strong> so photos go directly to the shop phone, or paste the Copy URL below:
+              </span>
+            </p>
+            <div className="flex gap-1.5">
+              <input
+                type="url"
+                value={pasteUrl}
+                onChange={e => setPasteUrl(e.target.value)}
+                placeholder="Paste Counter URL (?r=...&k=...)"
+                className="flex-1 min-w-0 bg-navy-900/80 border border-white/15 rounded-xl px-2.5 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-400"
+              />
+              <button
+                type="button"
+                onClick={handleLinkFromPaste}
+                className="px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/40 text-xs font-bold text-amber-200 flex-shrink-0"
+              >
+                Link
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Success View */}
         {sentResult ? (

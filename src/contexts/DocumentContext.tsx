@@ -32,7 +32,7 @@ import {
   deleteIncomingOrder,
   clearIncomingOrders,
 } from '../utils/storage';
-import { startShopRelayListener } from '../utils/mqttRelay';
+import { pullShopOrdersOnce, startShopRelayListener } from '../utils/mqttRelay';
 import {
   probeWebUsbPrinter,
   type WebUsbConnectionEvent,
@@ -66,6 +66,7 @@ interface DocumentContextType {
   openIncomingOrder: (order: CustomerOrder) => void;
   removeIncomingOrder: (orderId: string) => Promise<void>;
   clearAllOrders: () => Promise<void>;
+  syncIncomingOrders: () => Promise<boolean>;
   clearAll: () => Promise<void>;
   clearRecent: () => Promise<void>;
   loadRecentDoc: (doc: RecentDocument) => void;
@@ -389,6 +390,24 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
     setIncomingOrders([]);
   }, []);
 
+  const syncIncomingOrders = useCallback(async (): Promise<boolean> => {
+    if (!shopConfig.enabled || !shopConfig.roomId || !shopConfig.secretKey) return false;
+    try {
+      const ok = await pullShopOrdersOnce(shopConfig.roomId, shopConfig.secretKey, (order) => {
+        void saveIncomingOrder(order);
+        setIncomingOrders(prev => {
+          const rest = prev.filter(o => o.id !== order.id);
+          return [order, ...rest].slice(0, 25);
+        });
+      });
+      setRelayOnline(ok);
+      return ok;
+    } catch {
+      setRelayOnline(false);
+      return false;
+    }
+  }, [shopConfig.enabled, shopConfig.roomId, shopConfig.secretKey]);
+
   return (
     <DocumentContext.Provider value={{
       pages,
@@ -416,6 +435,7 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
       openIncomingOrder,
       removeIncomingOrder,
       clearAllOrders,
+      syncIncomingOrders,
       clearAll,
       clearRecent,
       loadRecentDoc,

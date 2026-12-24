@@ -4,7 +4,7 @@ import { useDropzone } from 'react-dropzone';
 import {
   Upload, Camera, FolderOpen, FilePlus, ArrowUp, ArrowDown,
   X, Image, Layers, AlertCircle, Download, Scan, Settings,
-  Clock, Wifi, WifiOff, ChevronDown, ChevronRight, Sliders, Trash2, QrCode, UserCheck
+  Clock, Wifi, WifiOff, ChevronDown, ChevronRight, Sliders, Trash2, QrCode, UserCheck, RefreshCw
 } from 'lucide-react';
 import { useSettings } from '../contexts/SettingsContext';
 import { useDocument } from '../contexts/DocumentContext';
@@ -37,6 +37,7 @@ export default function HomePage() {
     incomingOrders,
     openIncomingOrder,
     removeIncomingOrder,
+    syncIncomingOrders,
     activeCustomerName,
     relayOnline,
   } = useDocument();
@@ -44,11 +45,21 @@ export default function HomePage() {
 
   const [loading, setLoading] = useState(false);
   const [merging, setMerging] = useState(false);
+  const [syncingOrders, setSyncingOrders] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   const [draggingIndex, setDraggingIndex] = useState<number | null>(null);
   const [showRecent, setShowRecent] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
+
+  const handleManualSyncOrders = async () => {
+    setSyncingOrders(true);
+    try {
+      await syncIncomingOrders();
+    } finally {
+      setSyncingOrders(false);
+    }
+  };
 
   const acceptedFormats: Record<string, string[]> = {
     'image/jpeg': ['.jpg', '.jpeg'],
@@ -421,15 +432,27 @@ export default function HomePage() {
             </div>
           )}
           {/* Customer Requests / Incoming QR Portal Orders at bottom of Home */}
-          {incomingOrders.length > 0 && (
-            <div className="space-y-2 pt-1">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5">
-                  <UserCheck size={14} className="text-cyan-400" />
-                  <p className="text-xs font-semibold text-cyan-400 uppercase tracking-wider">
-                    Customer Orders ({incomingOrders.length})
-                  </p>
-                </div>
+          <div className="space-y-2 pt-1">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5">
+                <UserCheck size={14} className={incomingOrders.length > 0 ? 'text-cyan-400' : 'text-slate-500'} />
+                <p className={cn(
+                  'text-xs font-semibold uppercase tracking-wider',
+                  incomingOrders.length > 0 ? 'text-cyan-400' : 'text-slate-500'
+                )}>
+                  Customer Orders{incomingOrders.length > 0 ? ` (${incomingOrders.length})` : ''}
+                </p>
+              </div>
+              <div className="flex items-center gap-3">
+                <button
+                  onClick={handleManualSyncOrders}
+                  disabled={syncingOrders}
+                  className="text-[11px] text-slate-400 hover:text-cyan-400 flex items-center gap-1 disabled:opacity-50"
+                  title="Check for new customer uploads"
+                >
+                  <RefreshCw size={12} className={syncingOrders ? 'animate-spin text-cyan-400' : ''} />
+                  {syncingOrders ? 'Checking…' : 'Check'}
+                </button>
                 <button
                   onClick={() => setShowQrModal(true)}
                   className="text-[11px] text-slate-400 hover:text-cyan-400 flex items-center gap-1"
@@ -437,7 +460,9 @@ export default function HomePage() {
                   <QrCode size={12} /> Show QR
                 </button>
               </div>
+            </div>
 
+            {incomingOrders.length > 0 && (
               <div className="space-y-2">
                 {incomingOrders.map(order => {
                   const thumb = order.photos[0]?.dataUrl;
@@ -496,10 +521,18 @@ export default function HomePage() {
                         </p>
                       </div>
 
-                      <div className="flex items-center gap-1 flex-shrink-0">
-                        <span className="text-[11px] font-semibold text-cyan-400 px-2 py-1 rounded-lg bg-cyan-500/10">
-                          Open
-                        </span>
+                      <div className="flex items-center gap-1.5 flex-shrink-0">
+                        <button
+                          type="button"
+                          onClick={e => {
+                            e.stopPropagation();
+                            openIncomingOrder(order);
+                            navigate('/edit');
+                          }}
+                          className="text-[11px] font-bold text-white px-2.5 py-1.5 rounded-lg bg-gradient-to-r from-cyan-500 to-blue-600 shadow-glow-sm active:scale-95"
+                        >
+                          Edit →
+                        </button>
                         <button
                           type="button"
                           onClick={e => {
@@ -516,8 +549,8 @@ export default function HomePage() {
                   );
                 })}
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       </div>
 
