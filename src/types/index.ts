@@ -73,6 +73,7 @@ export interface ShopConfig {
   shopName: string;
   whatsappNumber: string;
   enabled: boolean;
+  customRoom?: boolean;
 }
 
 export interface CustomerOrderPhoto {

@@ -219,6 +219,8 @@ function randomToken(length: number): string {
 }
 
 export const DEFAULT_SHOP_WHATSAPP = '919550347976';
+export const DEFAULT_SHOP_ROOM_ID = 'xp919550347976';
+export const DEFAULT_SHOP_SECRET_KEY = 'xp-shared-key-919550347976';
 
 export function normalizeWhatsAppDigits(raw: string): string {
   const digits = raw.replace(/[^0-9]/g, '');
@@ -227,12 +229,14 @@ export function normalizeWhatsAppDigits(raw: string): string {
 }
 
 export function createFreshShopConfig(overrides?: Partial<ShopConfig>): ShopConfig {
+  const useCustom = Boolean(overrides?.customRoom);
   return {
-    roomId: randomToken(8).toLowerCase(),
-    secretKey: randomToken(16),
+    roomId: useCustom ? randomToken(8).toLowerCase() : DEFAULT_SHOP_ROOM_ID,
+    secretKey: useCustom ? randomToken(16) : DEFAULT_SHOP_SECRET_KEY,
     shopName: overrides?.shopName ?? 'XEROX POINT',
     whatsappNumber: overrides?.whatsappNumber ?? DEFAULT_SHOP_WHATSAPP,
     enabled: overrides?.enabled ?? true,
+    customRoom: useCustom,
   };
 }
 
@@ -242,13 +246,21 @@ export function loadShopConfig(): ShopConfig {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<ShopConfig>;
       if (parsed.roomId && parsed.secretKey) {
-        return {
-          roomId: parsed.roomId,
-          secretKey: parsed.secretKey,
+        // Migrate prior random per-install rooms (not explicitly customized) to the shared
+        // counter room so both Counter QR and direct /send links reach the shop automatically.
+        const isLegacyAutoRoom = !parsed.customRoom && parsed.roomId !== DEFAULT_SHOP_ROOM_ID;
+        const cfg: ShopConfig = {
+          roomId: isLegacyAutoRoom ? DEFAULT_SHOP_ROOM_ID : parsed.roomId,
+          secretKey: isLegacyAutoRoom ? DEFAULT_SHOP_SECRET_KEY : parsed.secretKey,
           shopName: parsed.shopName || 'XEROX POINT',
           whatsappNumber: parsed.whatsappNumber || DEFAULT_SHOP_WHATSAPP,
           enabled: parsed.enabled ?? true,
+          customRoom: Boolean(parsed.customRoom),
         };
+        if (isLegacyAutoRoom) {
+          saveShopConfig(cfg);
+        }
+        return cfg;
       }
     }
   } catch {

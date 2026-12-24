@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useCallback, useEffect, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useCallback, useEffect, useRef, ReactNode } from 'react';
 import {
   CustomerOrder,
   DocumentPage,
@@ -33,6 +33,7 @@ import {
   clearIncomingOrders,
 } from '../utils/storage';
 import { pullShopOrdersOnce, startShopRelayListener } from '../utils/mqttRelay';
+import { playIncomingOrderBell, primeNotificationAudio } from '../utils/notificationSound';
 import {
   probeWebUsbPrinter,
   type WebUsbConnectionEvent,
@@ -63,7 +64,7 @@ interface DocumentContextType {
   removeSavedPrinter: (printerId: string) => void;
   updateShopConfig: (updates: Partial<ShopConfig>) => void;
   regenerateShopRoom: () => void;
-  openIncomingOrder: (order: CustomerOrder) => void;
+  openIncomingOrder: (order: CustomerOrder) => Promise<void>;
   removeIncomingOrder: (orderId: string) => Promise<void>;
   clearAllOrders: () => Promise<void>;
   syncIncomingOrders: () => Promise<boolean>;
@@ -99,6 +100,7 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
   const [incomingOrders, setIncomingOrders] = useState<CustomerOrder[]>([]);
   const [activeCustomerName, setActiveCustomerName] = useState<string | null>(null);
   const [relayOnline, setRelayOnline] = useState(false);
+  const knownOrderIdsRef = useRef<Set<string>>(new Set());
 
   const updateShopConfig = useCallback((updates: Partial<ShopConfig>) => {
     setShopConfig(prev => {
@@ -114,10 +116,24 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
         shopName: prev.shopName,
         whatsappNumber: prev.whatsappNumber,
         enabled: prev.enabled,
+        customRoom: true,
       });
       saveShopConfig(next);
       return next;
     });
+  }, []);
+
+  const ingestIncomingOrder = useCallback((order: CustomerOrder) => {
+    const isBrandNew = !knownOrderIdsRef.current.has(order.id);
+    knownOrderIdsRef.current.add(order.id);
+    void saveIncomingOrder(order);
+    setIncomingOrders(prev => {
+      const rest = prev.filter(o => o.id !== order.id);
+      return [order, ...rest].slice(0, 25);
+    });
+    if (isBrandNew) {
+      void playIncomingOrderBell();
+    }
   }, []);
 
   const savePrinter = useCallback((printer: PrinterInfo) => {
@@ -181,6 +197,9 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // Unlock Web Audio reception bell on first user interaction
+  useEffect(() => primeNotificationAudio(), []);
+
   // Hydrate temp pages, recent docs & customer orders from IndexedDB
   useEffect(() => {
     let active = true;
@@ -191,6 +210,9 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
         getIncomingOrders(),
       ]);
       if (!active) return;
+      for (const existingOrder of orders) {
+        knownOrderIdsRef.current.add(existingOrder.id);
+      }
       if (temp.length > 0) setPages(temp);
       setRecentDocuments(recent);
       setIncomingOrders(orders);
@@ -212,15 +234,9 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
       roomId: shopConfig.roomId,
       secretKey: shopConfig.secretKey,
       onStatusChange: setRelayOnline,
-      onOrder: (order) => {
-        void saveIncomingOrder(order);
-        setIncomingOrders(prev => {
-          const rest = prev.filter(o => o.id !== order.id);
-          return [order, ...rest].slice(0, 25);
-        });
-      },
+      onOrder: ingestIncomingOrder,
     });
-  }, [shopConfig.enabled, shopConfig.roomId, shopConfig.secretKey]);
+  }, [shopConfig.enabled, shopConfig.roomId, shopConfig.secretKey, ingestIncomingOrder]);
 
   // Sync print settings defaults when user changes Category G defaults (if no document yet or explicit reset)
   useEffect(() => {
@@ -356,17 +372,60 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
     setActiveCustomerName(null);
   }, []);
 
-  const openIncomingOrder = useCallback((order: CustomerOrder) => {
-    const importedPages: DocumentPage[] = order.photos.map((photo, idx) => ({
-      id: photo.id || generateId(),
-      fileName: photo.name || `${order.customerName}_photo_${idx + 1}.jpg`,
-      fileSize: photo.fileSize || 0,
-      type: photo.type || 'image',
-      dataUrl: photo.dataUrl,
-      originalDataUrl: photo.dataUrl,
-      enhancements: { ...DEFAULT_ENHANCEMENTS },
-      rotation: 0,
-    }));
+  const openIncomingOrder = useCallback(async (order: CustomerOrder) => {
+    const importedPages: DocumentPage[] = [];
+
+    for (let idx = 0; idx < order.photos.length; idx += 1) {
+      const photo = order.photos[idx];
+      if (photo.type === 'pdf' || photo.dataUrl.startsWith('data:application/pdf')) {
+        const parts = photo.dataUrl.split(',');
+        const base64 = parts[1] || '';
+        const binary = atob(base64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        const pdfFile = new File(
+          [bytes],
+          photo.name || `${order.customerName}_doc_${idx + 1}.pdf`,
+          { type: 'application/pdf' },
+        );
+        const renderedPages = await renderPdfToImages(pdfFile);
+        for (const rp of renderedPages) {
+          importedPages.push({
+            id: `${photo.id || generateId()}_p${rp.pageIndex}`,
+            fileName: renderedPages.length > 1
+              ? `${pdfFile.name} (Page ${rp.pageIndex + 1})`
+              : pdfFile.name,
+            fileSize: photo.fileSize || pdfFile.size,
+            file: pdfFile,
+            type: 'pdf',
+            pageIndex: rp.pageIndex,
+            pdfPageCount: rp.totalPages,
+            dataUrl: rp.dataUrl,
+            originalDataUrl: rp.dataUrl,
+            originalPdfDataUrl: photo.dataUrl,
+            enhancements: { ...DEFAULT_ENHANCEMENTS },
+            rotation: 0,
+            width: rp.width,
+            height: rp.height,
+          });
+        }
+      } else {
+        importedPages.push({
+          id: photo.id || generateId(),
+          fileName: photo.name || `${order.customerName}_photo_${idx + 1}.jpg`,
+          fileSize: photo.fileSize || 0,
+          type: 'image',
+          dataUrl: photo.dataUrl,
+          originalDataUrl: photo.dataUrl,
+          enhancements: { ...DEFAULT_ENHANCEMENTS },
+          rotation: 0,
+        });
+      }
+    }
+
+    if (importedPages.length === 0) return;
 
     setPages(importedPages);
     setCurrentPageIndex(0);
@@ -393,20 +452,18 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
   const syncIncomingOrders = useCallback(async (): Promise<boolean> => {
     if (!shopConfig.enabled || !shopConfig.roomId || !shopConfig.secretKey) return false;
     try {
-      const ok = await pullShopOrdersOnce(shopConfig.roomId, shopConfig.secretKey, (order) => {
-        void saveIncomingOrder(order);
-        setIncomingOrders(prev => {
-          const rest = prev.filter(o => o.id !== order.id);
-          return [order, ...rest].slice(0, 25);
-        });
-      });
+      const ok = await pullShopOrdersOnce(
+        shopConfig.roomId,
+        shopConfig.secretKey,
+        ingestIncomingOrder,
+      );
       setRelayOnline(ok);
       return ok;
     } catch {
       setRelayOnline(false);
       return false;
     }
-  }, [shopConfig.enabled, shopConfig.roomId, shopConfig.secretKey]);
+  }, [shopConfig.enabled, shopConfig.roomId, shopConfig.secretKey, ingestIncomingOrder]);
 
   return (
     <DocumentContext.Provider value={{

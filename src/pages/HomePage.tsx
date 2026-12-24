@@ -2,10 +2,11 @@ import React, { useCallback, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useDropzone } from 'react-dropzone';
 import {
-  Upload, Camera, FolderOpen, FilePlus, ArrowUp, ArrowDown,
+  Upload, Camera, FolderOpen, FilePlus, FileText, ArrowUp, ArrowDown,
   X, Image, Layers, AlertCircle, Download, Scan, Settings,
   Clock, Wifi, WifiOff, ChevronDown, ChevronRight, Sliders, Trash2, QrCode, UserCheck, RefreshCw
 } from 'lucide-react';
+import type { CustomerOrder } from '../types';
 import { useSettings } from '../contexts/SettingsContext';
 import { useDocument } from '../contexts/DocumentContext';
 import CounterQrModal from '../components/shop/CounterQrModal';
@@ -51,6 +52,25 @@ export default function HomePage() {
   const [draggingIndex, setDraggingIndex] = useState<number | null>(null);
   const [showRecent, setShowRecent] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
+  const [openingOrderId, setOpeningOrderId] = useState<string | null>(null);
+
+  const handleOpenCustomerOrder = async (order: CustomerOrder, goToEdit = false) => {
+    if (openingOrderId) return;
+    setOpeningOrderId(order.id);
+    setErrorMsg(null);
+    try {
+      await openIncomingOrder(order);
+      if (goToEdit) {
+        navigate('/edit');
+      } else {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load customer document.');
+    } finally {
+      setOpeningOrderId(null);
+    }
+  };
 
   const handleManualSyncOrders = async () => {
     setSyncingOrders(true);
@@ -465,17 +485,20 @@ export default function HomePage() {
             {incomingOrders.length > 0 && (
               <div className="space-y-2">
                 {incomingOrders.map(order => {
-                  const thumb = order.photos[0]?.dataUrl;
+                  const firstItem = order.photos[0];
+                  const hasPdf = order.photos.some(p => p.type === 'pdf');
+                  const itemLabel = hasPdf ? 'file' : 'photo';
+                  const isOpening = openingOrderId === order.id;
                   return (
                     <div
                       key={order.id}
                       role="button"
                       tabIndex={0}
-                      onClick={() => openIncomingOrder(order)}
+                      onClick={() => void handleOpenCustomerOrder(order, false)}
                       onKeyDown={e => {
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault();
-                          openIncomingOrder(order);
+                          void handleOpenCustomerOrder(order, false);
                         }
                       }}
                       className={cn(
@@ -484,9 +507,14 @@ export default function HomePage() {
                       )}
                     >
                       <div className="relative flex-shrink-0">
-                        {thumb ? (
+                        {firstItem?.type === 'pdf' ? (
+                          <div className="w-11 h-12 rounded-xl bg-cyan-500/15 border border-cyan-400/30 flex flex-col items-center justify-center text-cyan-300">
+                            <FileText size={16} />
+                            <span className="text-[8px] font-bold mt-0.5">PDF</span>
+                          </div>
+                        ) : firstItem?.dataUrl ? (
                           <img
-                            src={thumb}
+                            src={firstItem.dataUrl}
                             alt={order.customerName}
                             className="w-11 h-12 rounded-xl object-cover bg-white/5 border border-white/10"
                           />
@@ -512,7 +540,7 @@ export default function HomePage() {
                           )}
                         </div>
                         <p className="text-xs text-slate-400 mt-0.5">
-                          {order.photos.length} photo{order.photos.length !== 1 ? 's' : ''} ·{' '}
+                          {order.photos.length} {itemLabel}{order.photos.length !== 1 ? 's' : ''} ·{' '}
                           <span className="text-cyan-400 font-semibold">
                             {order.copies} {order.copies === 1 ? 'copy' : 'copies'}
                           </span>
@@ -524,14 +552,14 @@ export default function HomePage() {
                       <div className="flex items-center gap-1.5 flex-shrink-0">
                         <button
                           type="button"
+                          disabled={isOpening}
                           onClick={e => {
                             e.stopPropagation();
-                            openIncomingOrder(order);
-                            navigate('/edit');
+                            void handleOpenCustomerOrder(order, true);
                           }}
-                          className="text-[11px] font-bold text-white px-2.5 py-1.5 rounded-lg bg-gradient-to-r from-cyan-500 to-blue-600 shadow-glow-sm active:scale-95"
+                          className="text-[11px] font-bold text-white px-2.5 py-1.5 rounded-lg bg-gradient-to-r from-cyan-500 to-blue-600 shadow-glow-sm active:scale-95 disabled:opacity-60"
                         >
-                          Edit →
+                          {isOpening ? 'Opening…' : 'Edit →'}
                         </button>
                         <button
                           type="button"

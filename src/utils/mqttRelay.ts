@@ -229,13 +229,47 @@ function openLocalChannel(roomId: string): BroadcastChannel | null {
   }
 }
 
-function compressImageForOrder(file: File): Promise<CustomerOrderPhoto> {
+function readDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      if (!result) {
+        reject(new Error(`Unable to read file: ${file.name}`));
+        return;
+      }
+      resolve(result);
+    };
+    reader.onerror = () => reject(new Error(`Failed reading ${file.name}`));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function prepareImageForOrder(file: File): Promise<CustomerOrderPhoto> {
+  const isStandardWebImage =
+    file.type === 'image/jpeg' ||
+    file.type === 'image/png' ||
+    file.type === 'image/webp' ||
+    /\.(jpe?g|png|webp)$/i.test(file.name);
+
+  // Preserve exact original pixels for files <= 1.5 MB so there is zero quality loss
+  if (isStandardWebImage && file.size > 0 && file.size <= 1.5 * 1024 * 1024) {
+    const dataUrl = await readDataUrl(file);
+    return {
+      id: `ph_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: file.name || `photo-${Date.now()}.jpg`,
+      dataUrl,
+      fileSize: file.size,
+      type: 'image',
+    };
+  }
+
   return new Promise((resolve, reject) => {
     const objectUrl = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
       try {
-        const maxSide = 1600;
+        const maxSide = 2480; // ~300 DPI A4 crisp print quality
         const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
         const width = Math.max(1, Math.round(img.width * scale));
         const height = Math.max(1, Math.round(img.height * scale));
@@ -250,7 +284,7 @@ function compressImageForOrder(file: File): Promise<CustomerOrderPhoto> {
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, width, height);
         ctx.drawImage(img, 0, 0, width, height);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
         resolve({
           id: `ph_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           name: file.name || `photo-${Date.now()}.jpg`,
@@ -272,38 +306,30 @@ function compressImageForOrder(file: File): Promise<CustomerOrderPhoto> {
   });
 }
 
-function readPdfForOrder(file: File): Promise<CustomerOrderPhoto> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
-      if (!dataUrl) {
-        reject(new Error(`Unable to read PDF: ${file.name}`));
-        return;
-      }
-      resolve({
-        id: `pdf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        name: file.name || `document-${Date.now()}.pdf`,
-        dataUrl,
-        fileSize: file.size,
-        type: 'pdf',
-      });
-    };
-    reader.onerror = () => reject(new Error(`Failed reading ${file.name}`));
-    reader.readAsDataURL(file);
-  });
+async function readPdfForOrder(file: File): Promise<CustomerOrderPhoto> {
+  const dataUrl = await readDataUrl(file);
+  return {
+    id: `pdf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    name: file.name || `document-${Date.now()}.pdf`,
+    dataUrl,
+    fileSize: file.size,
+    type: 'pdf',
+  };
 }
 
 export async function prepareCustomerFiles(files: File[]): Promise<CustomerOrderPhoto[]> {
   const results: CustomerOrderPhoto[] = [];
   for (const file of files) {
-    if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
-      if (file.size > 4 * 1024 * 1024) {
-        throw new Error(`"${file.name}" is larger than 4 MB. Use WhatsApp for very large PDFs.`);
+    if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) {
+      if (file.size > 8 * 1024 * 1024) {
+        throw new Error(`"${file.name}" is larger than 8 MB. Use WhatsApp for very large PDFs.`);
       }
       results.push(await readPdfForOrder(file));
-    } else if (file.type.startsWith('image/')) {
-      results.push(await compressImageForOrder(file));
+    } else if (
+      file.type.startsWith('image/') ||
+      /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i.test(file.name)
+    ) {
+      results.push(await prepareImageForOrder(file));
     }
   }
   return results;
@@ -515,41 +541,56 @@ export async function sendCustomerOrder(params: {
     );
 
     let publishedCount = 0;
-    for (let i = 0; i < totalChunks; i += 1) {
-      const start = i * CHUNK_RAW_BYTES;
-      const end = Math.min(rawBytes.length, start + CHUNK_RAW_BYTES);
-      const slice = rawBytes.subarray(start, end);
-      const encryptedContent = await encryptEnvelope(
-        {
-          v: 3,
-          kind: 'chunk',
-          orderId,
-          index: i,
-          total: totalChunks,
-          data: uint8ToBase64(slice),
-        },
-        secretKey,
+    const BATCH_SIZE = 4;
+    for (let batchStart = 0; batchStart < totalChunks; batchStart += BATCH_SIZE) {
+      const batchEnd = Math.min(totalChunks, batchStart + BATCH_SIZE);
+      const batchIndices: number[] = [];
+      for (let idx = batchStart; idx < batchEnd; idx += 1) {
+        batchIndices.push(idx);
+      }
+
+      const results = await Promise.all(
+        batchIndices.map(async (i) => {
+          const start = i * CHUNK_RAW_BYTES;
+          const end = Math.min(rawBytes.length, start + CHUNK_RAW_BYTES);
+          const slice = rawBytes.subarray(start, end);
+          const encryptedContent = await encryptEnvelope(
+            {
+              v: 3,
+              kind: 'chunk',
+              orderId,
+              index: i,
+              total: totalChunks,
+              data: uint8ToBase64(slice),
+            },
+            secretKey,
+          );
+
+          const ev = createSignedEvent(
+            `${orderId}:${i}`,
+            tags.roomTag,
+            encryptedContent,
+            ORDER_TTL_SEC,
+          );
+
+          return publishToAnyRelay(pool, ev, 12000);
+        }),
       );
 
-      const ev = createSignedEvent(
-        `${orderId}:${i}`,
-        tags.roomTag,
-        encryptedContent,
-        ORDER_TTL_SEC,
-      );
-
-      const ok = await publishToAnyRelay(pool, ev, 10000);
-      if (!ok) {
+      if (results.some((ok) => !ok)) {
         throw new Error(
           'Could not reach relay servers. Check mobile internet and tap Send again.',
         );
       }
 
-      publishedCount += 1;
+      publishedCount += results.length;
       const pct = Math.min(90, 15 + Math.round((publishedCount / totalChunks) * 75));
       onProgress?.({
         percent: pct,
-        label: totalChunks > 1 ? `Sending part ${publishedCount} of ${totalChunks}...` : 'Uploading to counter...',
+        label:
+          totalChunks > 1
+            ? `Sending part ${publishedCount} of ${totalChunks}...`
+            : 'Uploading to counter...',
       });
     }
 
@@ -698,6 +739,7 @@ export async function pullShopOrdersOnce(
         kinds: [NOSTR_APP_KIND],
         '#t': [tags.roomTag],
         since: sinceSec,
+        limit: 500,
       },
       { maxWait: 6000 },
     );
@@ -818,6 +860,7 @@ export function startShopRelayListener(params: {
           kinds: [NOSTR_APP_KIND],
           '#t': [tags.roomTag],
           since: sinceSec,
+          limit: 500,
         },
         { maxWait: 5000 },
       );
@@ -851,6 +894,7 @@ export function startShopRelayListener(params: {
         kinds: [NOSTR_APP_KIND],
         '#t': [tags.roomTag],
         since: sinceSec,
+        limit: 500,
       },
       {
         onevent: (ev) => {
