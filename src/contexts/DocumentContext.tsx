@@ -15,7 +15,6 @@ import { renderPdfToImages } from '../utils/pdfUtils';
 import { applyEnhancements } from '../utils/imageProcessing';
 import {
   saveTempPages,
-  loadTempPages,
   clearTempDocuments,
   saveRecentDocument,
   getRecentDocuments,
@@ -28,8 +27,10 @@ import {
   createFreshShopConfig,
   saveIncomingOrder,
   getIncomingOrders,
+  sortIncomingOrders,
   markIncomingOrderRead,
   deleteIncomingOrder,
+  clearOpenedIncomingOrders,
   clearIncomingOrders,
 } from '../utils/storage';
 import { pullShopOrdersOnce, startShopRelayListener } from '../utils/mqttRelay';
@@ -66,6 +67,7 @@ interface DocumentContextType {
   regenerateShopRoom: () => void;
   openIncomingOrder: (order: CustomerOrder) => Promise<void>;
   removeIncomingOrder: (orderId: string) => Promise<void>;
+  clearOpenedOrders: () => Promise<void>;
   clearAllOrders: () => Promise<void>;
   syncIncomingOrders: () => Promise<boolean>;
   clearAll: () => Promise<void>;
@@ -128,8 +130,10 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
     knownOrderIdsRef.current.add(order.id);
     void saveIncomingOrder(order);
     setIncomingOrders(prev => {
+      const existing = prev.find(o => o.id === order.id);
+      const merged: CustomerOrder = existing?.read ? { ...order, read: true } : order;
       const rest = prev.filter(o => o.id !== order.id);
-      return [order, ...rest].slice(0, 25);
+      return sortIncomingOrders([merged, ...rest]).slice(0, 25);
     });
     if (isBrandNew) {
       void playIncomingOrderBell();
@@ -200,20 +204,19 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
   // Unlock Web Audio reception bell on first user interaction
   useEffect(() => primeNotificationAudio(), []);
 
-  // Hydrate temp pages, recent docs & customer orders from IndexedDB
+  // Hydrate recent docs & customer orders from IndexedDB; always start fresh with no stale active selection
   useEffect(() => {
     let active = true;
     (async () => {
-      const [temp, recent, orders] = await Promise.all([
-        loadTempPages(),
+      const [recent, orders] = await Promise.all([
         getRecentDocuments(),
         getIncomingOrders(),
+        clearTempDocuments(),
       ]);
       if (!active) return;
       for (const existingOrder of orders) {
         knownOrderIdsRef.current.add(existingOrder.id);
       }
-      if (temp.length > 0) setPages(temp);
       setRecentDocuments(recent);
       setIncomingOrders(orders);
       setHydrated(true);
@@ -435,13 +438,20 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
       copies: Math.max(1, Math.min(99, order.copies || 1)),
     }));
     void markIncomingOrderRead(order.id);
-    setIncomingOrders(prev => prev.map(o => (o.id === order.id ? { ...o, read: true } : o)));
+    setIncomingOrders(prev =>
+      sortIncomingOrders(prev.map(o => (o.id === order.id ? { ...o, read: true } : o)))
+    );
     void saveRecentDocument(importedPages).then(refreshRecent);
   }, [refreshRecent]);
 
   const removeIncomingOrder = useCallback(async (orderId: string) => {
     await deleteIncomingOrder(orderId);
     setIncomingOrders(prev => prev.filter(o => o.id !== orderId));
+  }, []);
+
+  const clearOpenedOrders = useCallback(async () => {
+    await clearOpenedIncomingOrders();
+    setIncomingOrders(prev => prev.filter(o => !o.read));
   }, []);
 
   const clearAllOrders = useCallback(async () => {
@@ -491,6 +501,7 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
       regenerateShopRoom,
       openIncomingOrder,
       removeIncomingOrder,
+      clearOpenedOrders,
       clearAllOrders,
       syncIncomingOrders,
       clearAll,

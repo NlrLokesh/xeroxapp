@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useDropzone } from 'react-dropzone';
 import {
   Upload, Camera, FolderOpen, FilePlus, FileText, ArrowUp, ArrowDown,
-  X, Image, Layers, AlertCircle, Download, Scan, Settings,
+  X, Image, Layers, AlertCircle, Download, Scan, Settings, Check,
   Clock, Wifi, WifiOff, ChevronDown, ChevronRight, Sliders, Trash2, QrCode, UserCheck, RefreshCw
 } from 'lucide-react';
 import type { CustomerOrder } from '../types';
@@ -38,6 +38,7 @@ export default function HomePage() {
     incomingOrders,
     openIncomingOrder,
     removeIncomingOrder,
+    clearOpenedOrders,
     syncIncomingOrders,
     activeCustomerName,
     relayOnline,
@@ -54,23 +55,22 @@ export default function HomePage() {
   const [showQrModal, setShowQrModal] = useState(false);
   const [openingOrderId, setOpeningOrderId] = useState<string | null>(null);
 
-  const handleOpenCustomerOrder = async (order: CustomerOrder, goToEdit = false) => {
+  const handleOpenCustomerOrder = async (order: CustomerOrder) => {
     if (openingOrderId) return;
     setOpeningOrderId(order.id);
     setErrorMsg(null);
     try {
       await openIncomingOrder(order);
-      if (goToEdit) {
-        navigate('/edit');
-      } else {
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-      }
+      navigate('/edit');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to load customer document.');
     } finally {
       setOpeningOrderId(null);
     }
   };
+
+  const unreadOrderCount = incomingOrders.filter(o => !o.read).length;
+  const openedOrderCount = incomingOrders.length - unreadOrderCount;
 
   const handleManualSyncOrders = async () => {
     setSyncingOrders(true);
@@ -453,17 +453,32 @@ export default function HomePage() {
           )}
           {/* Customer Requests / Incoming QR Portal Orders at bottom of Home */}
           <div className="space-y-2 pt-1">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5">
-                <UserCheck size={14} className={incomingOrders.length > 0 ? 'text-cyan-400' : 'text-slate-500'} />
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <UserCheck size={14} className={unreadOrderCount > 0 ? 'text-cyan-400' : 'text-slate-500'} />
                 <p className={cn(
-                  'text-xs font-semibold uppercase tracking-wider',
-                  incomingOrders.length > 0 ? 'text-cyan-400' : 'text-slate-500'
+                  'text-xs font-semibold uppercase tracking-wider truncate',
+                  unreadOrderCount > 0 ? 'text-cyan-400' : 'text-slate-400'
                 )}>
                   Customer Orders{incomingOrders.length > 0 ? ` (${incomingOrders.length})` : ''}
                 </p>
+                {unreadOrderCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-cyan-400/20 border border-cyan-400/40 text-[10px] font-black text-cyan-200 leading-none">
+                    {unreadOrderCount} New
+                  </span>
+                )}
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2.5 flex-shrink-0">
+                {openedOrderCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void clearOpenedOrders()}
+                    className="text-[11px] text-slate-400 hover:text-red-300 transition-colors"
+                    title="Delete all already opened orders"
+                  >
+                    Clear opened
+                  </button>
+                )}
                 <button
                   onClick={handleManualSyncOrders}
                   disabled={syncingOrders}
@@ -489,21 +504,24 @@ export default function HomePage() {
                   const hasPdf = order.photos.some(p => p.type === 'pdf');
                   const itemLabel = hasPdf ? 'file' : 'photo';
                   const isOpening = openingOrderId === order.id;
+                  const isOpened = Boolean(order.read);
                   return (
                     <div
                       key={order.id}
                       role="button"
                       tabIndex={0}
-                      onClick={() => void handleOpenCustomerOrder(order, false)}
+                      onClick={() => void handleOpenCustomerOrder(order)}
                       onKeyDown={e => {
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault();
-                          void handleOpenCustomerOrder(order, false);
+                          void handleOpenCustomerOrder(order);
                         }
                       }}
                       className={cn(
-                        'glass-card p-3 flex items-center gap-3 text-left cursor-pointer transition-all hover:border-cyan-500/40 active:scale-[0.99]',
-                        !order.read && 'border-cyan-500/40 bg-cyan-500/5'
+                        'glass-card p-3 flex items-center gap-3 text-left cursor-pointer transition-all active:scale-[0.99]',
+                        !isOpened
+                          ? 'border-cyan-400/55 bg-gradient-to-r from-cyan-500/12 to-blue-600/8 shadow-[0_0_20px_rgba(34,211,238,0.1)] hover:border-cyan-300/70'
+                          : 'border-white/5 bg-white/[0.02] opacity-80 hover:opacity-100 hover:border-white/20'
                       )}
                     >
                       <div className="relative flex-shrink-0">
@@ -516,32 +534,42 @@ export default function HomePage() {
                           <img
                             src={firstItem.dataUrl}
                             alt={order.customerName}
-                            className="w-11 h-12 rounded-xl object-cover bg-white/5 border border-white/10"
+                            className={cn(
+                              'w-11 h-12 rounded-xl object-cover bg-white/5 border border-white/10',
+                              isOpened && 'grayscale-[25%] opacity-85'
+                            )}
                           />
                         ) : (
                           <div className="w-11 h-12 rounded-xl bg-cyan-500/15 flex items-center justify-center text-cyan-400 font-bold">
                             {order.customerName.charAt(0).toUpperCase() || '?'}
                           </div>
                         )}
-                        {!order.read && (
-                          <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-cyan-400 border-2 border-navy-900 animate-pulse" />
+                        {!isOpened && (
+                          <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-cyan-400 border-2 border-navy-900 animate-pulse shadow-[0_0_8px_#22d3ee]" />
                         )}
                       </div>
 
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2">
-                          <p className="text-sm font-bold text-white truncate">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <p className={cn(
+                            'text-sm font-bold truncate',
+                            isOpened ? 'text-slate-300' : 'text-white'
+                          )}>
                             {order.customerName}
                           </p>
-                          {!order.read && (
-                            <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300">
+                          {!isOpened ? (
+                            <span className="inline-flex items-center gap-1 text-[9px] font-black uppercase px-1.5 py-0.5 rounded-md bg-cyan-400/20 border border-cyan-400/40 text-cyan-200 tracking-wide">
                               New
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-0.5 text-[9px] font-semibold uppercase px-1.5 py-0.5 rounded-md bg-white/5 border border-white/10 text-slate-400">
+                              <Check size={9} /> Opened
                             </span>
                           )}
                         </div>
                         <p className="text-xs text-slate-400 mt-0.5">
                           {order.photos.length} {itemLabel}{order.photos.length !== 1 ? 's' : ''} ·{' '}
-                          <span className="text-cyan-400 font-semibold">
+                          <span className={isOpened ? 'text-slate-300 font-medium' : 'text-cyan-400 font-semibold'}>
                             {order.copies} {order.copies === 1 ? 'copy' : 'copies'}
                           </span>
                           {' · '}
@@ -555,9 +583,14 @@ export default function HomePage() {
                           disabled={isOpening}
                           onClick={e => {
                             e.stopPropagation();
-                            void handleOpenCustomerOrder(order, true);
+                            void handleOpenCustomerOrder(order);
                           }}
-                          className="text-[11px] font-bold text-white px-2.5 py-1.5 rounded-lg bg-gradient-to-r from-cyan-500 to-blue-600 shadow-glow-sm active:scale-95 disabled:opacity-60"
+                          className={cn(
+                            'text-[11px] font-bold px-2.5 py-1.5 rounded-lg active:scale-95 disabled:opacity-60 transition-all',
+                            !isOpened
+                              ? 'text-white bg-gradient-to-r from-cyan-500 to-blue-600 shadow-glow-sm'
+                              : 'text-slate-200 bg-white/10 border border-white/15 hover:bg-cyan-500/20 hover:border-cyan-400/40'
+                          )}
                         >
                           {isOpening ? 'Opening…' : 'Edit →'}
                         </button>
@@ -567,10 +600,15 @@ export default function HomePage() {
                             e.stopPropagation();
                             void removeIncomingOrder(order.id);
                           }}
-                          className="btn-icon w-7 h-7 text-red-400/60 hover:text-red-400"
+                          className={cn(
+                            'btn-icon w-8 h-8 transition-colors',
+                            isOpened
+                              ? 'text-red-400/80 hover:text-red-300 hover:bg-red-500/15'
+                              : 'text-red-400/50 hover:text-red-400'
+                          )}
                           aria-label={`Delete order from ${order.customerName}`}
                         >
-                          <Trash2 size={12} />
+                          <Trash2 size={13} />
                         </button>
                       </div>
                     </div>

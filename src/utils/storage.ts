@@ -314,11 +314,17 @@ export async function saveIncomingOrder(order: CustomerOrder): Promise<void> {
   }
 }
 
+export function sortIncomingOrders(list: CustomerOrder[]): CustomerOrder[] {
+  return [...list].sort(
+    (a, b) => Number(Boolean(a.read)) - Number(Boolean(b.read)) || b.createdAt - a.createdAt,
+  );
+}
+
 export async function getIncomingOrders(): Promise<CustomerOrder[]> {
   try {
     const db = await getDb();
     const list: CustomerOrder[] = await db.getAll(STORE_ORDERS);
-    return list.sort((a, b) => b.createdAt - a.createdAt);
+    return sortIncomingOrders(list);
   } catch {
     return [];
   }
@@ -340,6 +346,22 @@ export async function deleteIncomingOrder(id: string): Promise<void> {
   try {
     const db = await getDb();
     await db.delete(STORE_ORDERS, id);
+  } catch {
+    // ignore
+  }
+}
+
+export async function clearOpenedIncomingOrders(): Promise<void> {
+  try {
+    const db = await getDb();
+    const list: CustomerOrder[] = await db.getAll(STORE_ORDERS);
+    const tx = db.transaction(STORE_ORDERS, 'readwrite');
+    for (const order of list) {
+      if (order.read) {
+        await tx.store.delete(order.id);
+      }
+    }
+    await tx.done;
   } catch {
     // ignore
   }
