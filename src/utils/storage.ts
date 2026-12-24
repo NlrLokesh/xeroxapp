@@ -1,11 +1,13 @@
 import { openDB, type IDBPDatabase } from 'idb';
-import { DocumentPage, PrinterInfo, RecentDocument, SavedPrinter } from '../types';
+import { CustomerOrder, DocumentPage, PrinterInfo, RecentDocument, SavedPrinter, ShopConfig } from '../types';
 
 const DB_NAME = 'xerox-editor-db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_TEMP = 'temp_pages';
 const STORE_RECENT = 'recent_docs';
+const STORE_ORDERS = 'incoming_orders';
 const SAVED_PRINTERS_KEY = 'xerox-editor-saved-printers';
+const SHOP_CONFIG_KEY = 'xerox-editor-shop-config';
 
 let dbPromise: Promise<IDBPDatabase> | null = null;
 
@@ -18,6 +20,9 @@ function getDb() {
         }
         if (!db.objectStoreNames.contains(STORE_RECENT)) {
           db.createObjectStore(STORE_RECENT, { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains(STORE_ORDERS)) {
+          db.createObjectStore(STORE_ORDERS, { keyPath: 'id' });
         }
       },
     });
@@ -192,4 +197,139 @@ export function deleteSavedPrinter(printerId: string): SavedPrinter[] {
     // ignore
   }
   return next;
+}
+
+// ============================================================
+// Shop Counter QR & Customer Incoming Orders
+// ============================================================
+
+function randomToken(length: number): string {
+  const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  const bytes = new Uint8Array(length);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  let out = '';
+  for (let i = 0; i < length; i++) {
+    out += alphabet[bytes[i] % alphabet.length];
+  }
+  return out;
+}
+
+export function createFreshShopConfig(overrides?: Partial<ShopConfig>): ShopConfig {
+  return {
+    roomId: randomToken(8).toLowerCase(),
+    secretKey: randomToken(16),
+    shopName: overrides?.shopName ?? 'XEROX POINT',
+    whatsappNumber: overrides?.whatsappNumber ?? '',
+    enabled: overrides?.enabled ?? true,
+  };
+}
+
+export function loadShopConfig(): ShopConfig {
+  try {
+    const raw = localStorage.getItem(SHOP_CONFIG_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<ShopConfig>;
+      if (parsed.roomId && parsed.secretKey) {
+        return {
+          roomId: parsed.roomId,
+          secretKey: parsed.secretKey,
+          shopName: parsed.shopName || 'XEROX POINT',
+          whatsappNumber: parsed.whatsappNumber || '',
+          enabled: parsed.enabled ?? true,
+        };
+      }
+    }
+  } catch {
+    // ignore
+  }
+  const fresh = createFreshShopConfig();
+  saveShopConfig(fresh);
+  return fresh;
+}
+
+export function saveShopConfig(cfg: ShopConfig): void {
+  try {
+    localStorage.setItem(SHOP_CONFIG_KEY, JSON.stringify(cfg));
+  } catch {
+    // ignore
+  }
+}
+
+export function buildCustomerPortalUrl(cfg: ShopConfig): string {
+  const base = import.meta.env.BASE_URL || '/';
+  const normalizedBase = base.endsWith('/') ? base : `${base}/`;
+  const params = new URLSearchParams();
+  params.set('r', cfg.roomId);
+  params.set('k', cfg.secretKey);
+  if (cfg.shopName && cfg.shopName !== 'XEROX POINT') {
+    params.set('s', cfg.shopName);
+  }
+  const cleanWa = cfg.whatsappNumber.replace(/[^0-9]/g, '');
+  if (cleanWa) {
+    params.set('w', cleanWa);
+  }
+  return `${window.location.origin}${normalizedBase}send?${params.toString()}`;
+}
+
+export async function saveIncomingOrder(order: CustomerOrder): Promise<void> {
+  try {
+    const db = await getDb();
+    await db.put(STORE_ORDERS, order);
+    // Keep up to 25 most recent customer orders
+    const all: CustomerOrder[] = await db.getAll(STORE_ORDERS);
+    if (all.length > 25) {
+      all.sort((a, b) => b.createdAt - a.createdAt);
+      const tx = db.transaction(STORE_ORDERS, 'readwrite');
+      for (const stale of all.slice(25)) {
+        await tx.store.delete(stale.id);
+      }
+      await tx.done;
+    }
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
+
+export async function getIncomingOrders(): Promise<CustomerOrder[]> {
+  try {
+    const db = await getDb();
+    const list: CustomerOrder[] = await db.getAll(STORE_ORDERS);
+    return list.sort((a, b) => b.createdAt - a.createdAt);
+  } catch {
+    return [];
+  }
+}
+
+export async function markIncomingOrderRead(id: string): Promise<void> {
+  try {
+    const db = await getDb();
+    const order: CustomerOrder | undefined = await db.get(STORE_ORDERS, id);
+    if (order && !order.read) {
+      await db.put(STORE_ORDERS, { ...order, read: true });
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export async function deleteIncomingOrder(id: string): Promise<void> {
+  try {
+    const db = await getDb();
+    await db.delete(STORE_ORDERS, id);
+  } catch {
+    // ignore
+  }
+}
+
+export async function clearIncomingOrders(): Promise<void> {
+  try {
+    const db = await getDb();
+    await db.clear(STORE_ORDERS);
+  } catch {
+    // ignore
+  }
 }

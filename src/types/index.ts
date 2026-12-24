@@ -67,6 +67,31 @@ export interface RecentDocument {
   pages: Omit<DocumentPage, 'file'>[];
 }
 
+export interface ShopConfig {
+  roomId: string;
+  secretKey: string;
+  shopName: string;
+  whatsappNumber: string;
+  enabled: boolean;
+}
+
+export interface CustomerOrderPhoto {
+  id: string;
+  name: string;
+  dataUrl: string;
+  fileSize: number;
+  type: 'image' | 'pdf';
+}
+
+export interface CustomerOrder {
+  id: string;
+  customerName: string;
+  copies: number;
+  photos: CustomerOrderPhoto[];
+  createdAt: number;
+  read: boolean;
+}
+
 export type PaperSize = 'A4' | 'A3' | 'A5' | 'Legal' | 'Letter' | 'Custom';
 export type Orientation = 'portrait' | 'landscape';
 export type ColorMode = 'color' | 'grayscale' | 'blackAndWhite';

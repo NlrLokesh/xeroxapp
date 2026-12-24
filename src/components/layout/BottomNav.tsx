@@ -11,8 +11,8 @@ export default function BottomNav() {
   const { showLabels } = settings.appearance;
   const { navigation } = settings;
 
-  // Hide on fullscreen print/settings
-  if (location.pathname === '/print-preview') return null;
+  // Hide on fullscreen print or standalone customer portal
+  if (location.pathname === '/print-preview' || location.pathname === '/send') return null;
 
   const navItems = [
     { path: '/', icon: Home, label: 'Home', show: true },

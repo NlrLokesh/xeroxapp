@@ -1,10 +1,12 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, ReactNode } from 'react';
 import {
+  CustomerOrder,
   DocumentPage,
   PrintSettings,
   PrinterInfo,
   RecentDocument,
   SavedPrinter,
+  ShopConfig,
   DEFAULT_PRINT_SETTINGS,
   DEFAULT_ENHANCEMENTS,
 } from '../types';
@@ -21,7 +23,16 @@ import {
   loadSavedPrinters,
   upsertSavedPrinter,
   deleteSavedPrinter,
+  loadShopConfig,
+  saveShopConfig,
+  createFreshShopConfig,
+  saveIncomingOrder,
+  getIncomingOrders,
+  markIncomingOrderRead,
+  deleteIncomingOrder,
+  clearIncomingOrders,
 } from '../utils/storage';
+import { startShopRelayListener } from '../utils/mqttRelay';
 import {
   probeWebUsbPrinter,
   type WebUsbConnectionEvent,
@@ -36,6 +47,10 @@ interface DocumentContextType {
   connectedPrinter: PrinterInfo | null;
   savedPrinters: SavedPrinter[];
   recentDocuments: RecentDocument[];
+  shopConfig: ShopConfig;
+  incomingOrders: CustomerOrder[];
+  activeCustomerName: string | null;
+  relayOnline: boolean;
   addFiles: (files: File[]) => Promise<void>;
   removePage: (id: string) => void;
   movePage: (fromIndex: number, toIndex: number) => void;
@@ -46,6 +61,11 @@ interface DocumentContextType {
   setConnectedPrinter: (printer: PrinterInfo | null) => void;
   savePrinter: (printer: PrinterInfo) => void;
   removeSavedPrinter: (printerId: string) => void;
+  updateShopConfig: (updates: Partial<ShopConfig>) => void;
+  regenerateShopRoom: () => void;
+  openIncomingOrder: (order: CustomerOrder) => void;
+  removeIncomingOrder: (orderId: string) => Promise<void>;
+  clearAllOrders: () => Promise<void>;
   clearAll: () => Promise<void>;
   clearRecent: () => Promise<void>;
   loadRecentDoc: (doc: RecentDocument) => void;
@@ -74,6 +94,30 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
   const [printSettings, setPrintSettings] = useState<PrintSettings>(buildDefaultsPrintSettings);
   const [connectedPrinter, setConnectedPrinterState] = useState<PrinterInfo | null>(null);
   const [savedPrinters, setSavedPrinters] = useState<SavedPrinter[]>(() => loadSavedPrinters());
+  const [shopConfig, setShopConfig] = useState<ShopConfig>(() => loadShopConfig());
+  const [incomingOrders, setIncomingOrders] = useState<CustomerOrder[]>([]);
+  const [activeCustomerName, setActiveCustomerName] = useState<string | null>(null);
+  const [relayOnline, setRelayOnline] = useState(false);
+
+  const updateShopConfig = useCallback((updates: Partial<ShopConfig>) => {
+    setShopConfig(prev => {
+      const next = { ...prev, ...updates };
+      saveShopConfig(next);
+      return next;
+    });
+  }, []);
+
+  const regenerateShopRoom = useCallback(() => {
+    setShopConfig(prev => {
+      const next = createFreshShopConfig({
+        shopName: prev.shopName,
+        whatsappNumber: prev.whatsappNumber,
+        enabled: prev.enabled,
+      });
+      saveShopConfig(next);
+      return next;
+    });
+  }, []);
 
   const savePrinter = useCallback((printer: PrinterInfo) => {
     setSavedPrinters(upsertSavedPrinter(printer));
@@ -136,18 +180,46 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  // Hydrate temp pages & recent docs from IndexedDB
+  // Hydrate temp pages, recent docs & customer orders from IndexedDB
   useEffect(() => {
     let active = true;
     (async () => {
-      const [temp, recent] = await Promise.all([loadTempPages(), getRecentDocuments()]);
+      const [temp, recent, orders] = await Promise.all([
+        loadTempPages(),
+        getRecentDocuments(),
+        getIncomingOrders(),
+      ]);
       if (!active) return;
       if (temp.length > 0) setPages(temp);
       setRecentDocuments(recent);
+      setIncomingOrders(orders);
       setHydrated(true);
     })();
     return () => { active = false; };
   }, []);
+
+  // Listen for customer orders sent from the scannable QR Customer Portal
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (/\/send\/?$/.test(window.location.pathname)) return;
+    if (!shopConfig.enabled || !shopConfig.roomId || !shopConfig.secretKey) {
+      setRelayOnline(false);
+      return;
+    }
+
+    return startShopRelayListener({
+      roomId: shopConfig.roomId,
+      secretKey: shopConfig.secretKey,
+      onStatusChange: setRelayOnline,
+      onOrder: (order) => {
+        void saveIncomingOrder(order);
+        setIncomingOrders(prev => {
+          const rest = prev.filter(o => o.id !== order.id);
+          return [order, ...rest].slice(0, 25);
+        });
+      },
+    });
+  }, [shopConfig.enabled, shopConfig.roomId, shopConfig.secretKey]);
 
   // Sync print settings defaults when user changes Category G defaults (if no document yet or explicit reset)
   useEffect(() => {
@@ -268,6 +340,7 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
   const clearAll = useCallback(async () => {
     setPages([]);
     setCurrentPageIndex(0);
+    setActiveCustomerName(null);
     await clearTempDocuments();
   }, []);
 
@@ -279,6 +352,41 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
   const loadRecentDoc = useCallback((doc: RecentDocument) => {
     setPages(doc.pages as DocumentPage[]);
     setCurrentPageIndex(0);
+    setActiveCustomerName(null);
+  }, []);
+
+  const openIncomingOrder = useCallback((order: CustomerOrder) => {
+    const importedPages: DocumentPage[] = order.photos.map((photo, idx) => ({
+      id: photo.id || generateId(),
+      fileName: photo.name || `${order.customerName}_photo_${idx + 1}.jpg`,
+      fileSize: photo.fileSize || 0,
+      type: photo.type || 'image',
+      dataUrl: photo.dataUrl,
+      originalDataUrl: photo.dataUrl,
+      enhancements: { ...DEFAULT_ENHANCEMENTS },
+      rotation: 0,
+    }));
+
+    setPages(importedPages);
+    setCurrentPageIndex(0);
+    setActiveCustomerName(order.customerName);
+    setPrintSettings(prev => ({
+      ...prev,
+      copies: Math.max(1, Math.min(99, order.copies || 1)),
+    }));
+    void markIncomingOrderRead(order.id);
+    setIncomingOrders(prev => prev.map(o => (o.id === order.id ? { ...o, read: true } : o)));
+    void saveRecentDocument(importedPages).then(refreshRecent);
+  }, [refreshRecent]);
+
+  const removeIncomingOrder = useCallback(async (orderId: string) => {
+    await deleteIncomingOrder(orderId);
+    setIncomingOrders(prev => prev.filter(o => o.id !== orderId));
+  }, []);
+
+  const clearAllOrders = useCallback(async () => {
+    await clearIncomingOrders();
+    setIncomingOrders([]);
   }, []);
 
   return (
@@ -289,6 +397,10 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
       connectedPrinter,
       savedPrinters,
       recentDocuments,
+      shopConfig,
+      incomingOrders,
+      activeCustomerName,
+      relayOnline,
       addFiles,
       removePage,
       movePage,
@@ -299,6 +411,11 @@ export function DocumentProvider({ children }: { children: ReactNode }) {
       setConnectedPrinter,
       savePrinter,
       removeSavedPrinter,
+      updateShopConfig,
+      regenerateShopRoom,
+      openIncomingOrder,
+      removeIncomingOrder,
+      clearAllOrders,
       clearAll,
       clearRecent,
       loadRecentDoc,

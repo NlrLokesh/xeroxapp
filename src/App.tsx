@@ -8,6 +8,7 @@ import CopiesPage from './pages/CopiesPage';
 import PrinterPage from './pages/PrinterPage';
 import PrintPreviewPage from './pages/PrintPreviewPage';
 import SettingsPage from './pages/SettingsPage';
+import CustomerPortalPage from './pages/CustomerPortalPage';
 import BottomNav from './components/layout/BottomNav';
 
 export default function App() {
@@ -23,6 +24,7 @@ export default function App() {
               <Route path="/connect" element={<PrinterPage />} />
               <Route path="/print" element={<PrintPreviewPage />} />
               <Route path="/settings" element={<SettingsPage />} />
+              <Route path="/send" element={<CustomerPortalPage />} />
               {/* Legacy redirects */}
               <Route path="/upload" element={<Navigate to="/" replace />} />
               <Route path="/enhance" element={<Navigate to="/edit" replace />} />
