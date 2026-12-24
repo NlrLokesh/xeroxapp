@@ -2,10 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   Image, Upload, User, Minus, Plus, CheckCircle2, Send,
-  X, FilePlus, Radio, ShieldCheck, Sparkles, FileText, AlertCircle, RotateCcw
+  X, FilePlus, ShieldCheck, Sparkles, FileText, AlertCircle, RotateCcw
 } from 'lucide-react';
 import { CustomerOrderPhoto } from '../types';
-import { loadShopConfig } from '../utils/storage';
+import { DEFAULT_SHOP_WHATSAPP, loadShopConfig, normalizeWhatsAppDigits } from '../utils/storage';
 import { prepareCustomerFiles, sendCustomerOrder, watchShopPresence } from '../utils/mqttRelay';
 import { cn, formatFileSize } from '../utils/helpers';
 
@@ -19,7 +19,9 @@ export default function CustomerPortalPage() {
   const roomId = searchParams.get('r') || fallbackConfig.roomId;
   const secretKey = searchParams.get('k') || fallbackConfig.secretKey;
   const shopName = (searchParams.get('s') || fallbackConfig.shopName || 'XEROX POINT').trim();
-  const whatsappDigits = (searchParams.get('w') || fallbackConfig.whatsappNumber || '').replace(/[^0-9]/g, '');
+  const whatsappDigits = normalizeWhatsAppDigits(
+    searchParams.get('w') || fallbackConfig.whatsappNumber || DEFAULT_SHOP_WHATSAPP
+  ) || DEFAULT_SHOP_WHATSAPP;
 
   const [customerName, setCustomerName] = useState<string>(() => {
     try {
@@ -156,10 +158,8 @@ export default function CustomerPortalPage() {
       `Sending my Xerox documents:`,
     ];
     const encoded = encodeURIComponent(lines.join('\n'));
-    const targetUrl = whatsappDigits
-      ? `https://wa.me/${whatsappDigits}?text=${encoded}`
-      : `https://wa.me/?text=${encoded}`;
-    window.open(targetUrl, '_blank', 'noopener,noreferrer');
+    const targetUrl = `https://wa.me/${whatsappDigits}?text=${encoded}`;
+    window.location.href = targetUrl;
   };
 
   const resetForNextOrder = () => {
@@ -176,7 +176,7 @@ export default function CustomerPortalPage() {
     <div
       onPointerMove={handleStageMouseMove}
       onPointerLeave={() => setTilt({ rx: 0, ry: 0 })}
-      className="xp-stage min-h-[100dvh] w-full text-white relative overflow-hidden flex flex-col justify-between px-4 py-6 sm:py-10"
+      className="xp-stage min-h-[100dvh] w-full text-white relative overflow-hidden flex flex-col justify-between px-3.5 py-4 sm:py-8"
     >
       {/* Hidden Gallery & PDF/File inputs */}
       <input
@@ -238,39 +238,27 @@ export default function CustomerPortalPage() {
       </div>
 
       {/* Foreground Content */}
-      <div className="relative z-10 w-full max-w-md mx-auto space-y-5 my-auto">
-        {/* 3D Tilted Brand Hero */}
+      <div className="relative z-10 w-full max-w-md mx-auto space-y-3.5 my-auto">
+        {/* Compact 3D Title Only (no logo pic or description) */}
         <header
-          className="text-center space-y-2.5 transition-transform duration-200 ease-out"
+          className="text-center py-1 transition-transform duration-200 ease-out"
           style={{
             transform: `perspective(1000px) rotateX(${tilt.rx}deg) rotateY(${tilt.ry}deg)`,
           }}
         >
-          {/* Floating 3D Emblem */}
-          <div className="relative w-16 h-16 mx-auto">
-            <div className="absolute inset-0 rounded-2xl bg-gradient-to-br from-cyan-400 to-blue-600 blur-md opacity-60 animate-pulse" />
-            <div
-              className="relative w-16 h-16 rounded-2xl bg-gradient-to-br from-cyan-400 via-sky-500 to-blue-600 border border-white/30 shadow-glow-cyan flex items-center justify-center"
-              style={{ transform: 'translateZ(20px)' }}
-            >
-              <FileText size={30} className="text-white drop-shadow" />
-            </div>
-          </div>
-
-          <div>
+          <div className="inline-flex items-center justify-center gap-2">
             <h1 className="text-3xl sm:text-4xl font-black tracking-tight bg-gradient-to-r from-white via-cyan-200 to-cyan-400 bg-clip-text text-transparent drop-shadow-[0_4px_24px_rgba(0,212,255,0.35)] uppercase">
               {shopName}
             </h1>
-            <p className="text-xs sm:text-sm text-slate-300 mt-1">
-              Fast, smart & secure mobile document submission
-            </p>
-          </div>
-
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/5 border border-white/10 backdrop-blur-md text-[11px]">
-            <Radio size={12} className={shopOnline ? 'text-emerald-400 animate-pulse' : 'text-cyan-400'} />
-            <span className={shopOnline ? 'text-emerald-300 font-semibold' : 'text-cyan-300 font-medium'}>
-              {shopOnline ? 'Counter Connected Live' : 'Encrypted Counter Drop Ready'}
-            </span>
+            <span
+              className={cn(
+                'w-2.5 h-2.5 rounded-full flex-shrink-0',
+                shopOnline
+                  ? 'bg-emerald-400 shadow-[0_0_10px_#34d399] animate-pulse'
+                  : 'bg-cyan-400 shadow-[0_0_10px_#22d3ee]'
+              )}
+              title={shopOnline ? 'Counter Connected Live' : 'Encrypted Counter Ready'}
+            />
           </div>
         </header>
 

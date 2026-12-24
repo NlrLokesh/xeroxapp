@@ -218,12 +218,20 @@ function randomToken(length: number): string {
   return out;
 }
 
+export const DEFAULT_SHOP_WHATSAPP = '919550347976';
+
+export function normalizeWhatsAppDigits(raw: string): string {
+  const digits = raw.replace(/[^0-9]/g, '');
+  if (!digits) return '';
+  return digits.length === 10 ? `91${digits}` : digits;
+}
+
 export function createFreshShopConfig(overrides?: Partial<ShopConfig>): ShopConfig {
   return {
     roomId: randomToken(8).toLowerCase(),
     secretKey: randomToken(16),
     shopName: overrides?.shopName ?? 'XEROX POINT',
-    whatsappNumber: overrides?.whatsappNumber ?? '',
+    whatsappNumber: overrides?.whatsappNumber ?? DEFAULT_SHOP_WHATSAPP,
     enabled: overrides?.enabled ?? true,
   };
 }
@@ -238,7 +246,7 @@ export function loadShopConfig(): ShopConfig {
           roomId: parsed.roomId,
           secretKey: parsed.secretKey,
           shopName: parsed.shopName || 'XEROX POINT',
-          whatsappNumber: parsed.whatsappNumber || '',
+          whatsappNumber: parsed.whatsappNumber || DEFAULT_SHOP_WHATSAPP,
           enabled: parsed.enabled ?? true,
         };
       }
@@ -268,7 +276,7 @@ export function buildCustomerPortalUrl(cfg: ShopConfig): string {
   if (cfg.shopName && cfg.shopName !== 'XEROX POINT') {
     params.set('s', cfg.shopName);
   }
-  const cleanWa = cfg.whatsappNumber.replace(/[^0-9]/g, '');
+  const cleanWa = normalizeWhatsAppDigits(cfg.whatsappNumber || DEFAULT_SHOP_WHATSAPP);
   if (cleanWa) {
     params.set('w', cleanWa);
   }

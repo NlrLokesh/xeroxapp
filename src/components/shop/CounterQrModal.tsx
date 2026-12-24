@@ -210,13 +210,13 @@ export default function CounterQrModal({
           <div>
             <label className="text-[11px] font-semibold text-slate-400 flex items-center gap-1.5 mb-1">
               <MessageCircle size={12} className="text-green-400" />
-              Shop WhatsApp Number (with country code, e.g. 919876543210)
+              Shop WhatsApp Number (10-digit or with country code)
             </label>
             <input
               type="tel"
               value={shopConfig.whatsappNumber}
               onChange={e => updateShopConfig({ whatsappNumber: e.target.value })}
-              placeholder="919876543210"
+              placeholder="9550347976"
               className="input-field py-2 text-sm"
             />
           </div>
