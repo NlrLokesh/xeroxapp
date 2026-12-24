@@ -154,7 +154,6 @@ export default function CustomerPortalPage() {
     const lines = [
       `Hello ${shopName}!`,
       `Name: ${cleanName}`,
-      `Copies: ${copies}`,
       `Sending my Xerox documents:`,
     ];
     const encoded = encodeURIComponent(lines.join('\n'));
